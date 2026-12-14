@@ -22,10 +22,7 @@ pub fn local_offset_secs() -> i64 {
 
         unsafe fn to_secs(t: SYSTEMTIME) -> i64 {
             let days = days_from_civil(t.wYear as i64, t.wMonth as i64, t.wDay as i64);
-            days * 86_400
-                + t.wHour as i64 * 3600
-                + t.wMinute as i64 * 60
-                + t.wSecond as i64
+            days * 86_400 + t.wHour as i64 * 3600 + t.wMinute as i64 * 60 + t.wSecond as i64
         }
 
         let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
@@ -110,7 +107,6 @@ mod tests {
 
     #[test]
     fn known_instant_with_offset() {
-
         let secs = 1_793_961_012;
         assert_eq!(format_at(secs, 0), "2026-11-06 10:30:12");
         assert_eq!(format_at(secs, 8 * 3600), "2026-11-06 18:30:12");
@@ -125,15 +121,16 @@ mod tests {
 
     #[test]
     fn negative_offset_can_go_back_a_day() {
-
         let secs = 1_767_236_400;
         assert_eq!(format_at(secs, -5 * 3600), "2025-12-31 22:00:00");
     }
 
     #[test]
     fn wire_format_keeps_colons() {
-
-        assert_eq!(format_at_wire(1_793_961_012, 8 * 3600), "2026:11:06 18:30:12");
+        assert_eq!(
+            format_at_wire(1_793_961_012, 8 * 3600),
+            "2026:11:06 18:30:12"
+        );
     }
 
     #[test]

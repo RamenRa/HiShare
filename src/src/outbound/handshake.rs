@@ -1,10 +1,10 @@
 use base64::Engine;
 use rand::RngCore;
 
+use super::*;
 use crate::channel::Channel;
 use crate::transfer;
 use crate::Result;
-use super::*;
 
 pub(super) const CHANNEL_BYTES: u32 = 0xFFFF_0004;
 pub(super) const PEER_META_FRAME: u32 = 0xFFFF_0002;
@@ -38,7 +38,6 @@ pub(super) fn byte_handshake(
     byte_key: &[u8],
     kind: transfer::PeerKind,
 ) -> Result<Vec<u8>> {
-
     let device_id = if kind.is_apple() { node_id } else { identity };
     let (client_bus, tc, bt, flags) = if kind.is_apple() {
         (
@@ -48,7 +47,12 @@ pub(super) fn byte_handshake(
             0x90u32,
         )
     } else {
-        ("IShareSenderBytesSession".to_string(), 0u32, 1u32, BYTES_FLAG_REQUEST)
+        (
+            "IShareSenderBytesSession".to_string(),
+            0u32,
+            1u32,
+            BYTES_FLAG_REQUEST,
+        )
     };
     let payload = format!(
         r#"{{"CODE":1,"API_VERSION":2,"BUS_NAME":"IShareReceiverBytesSession","CLIENT_BUS_NAME":"{client_bus}","PKG_NAME":"{pkg}","MTU_SIZE":4194304,"TRANS_CAPABILITY":{tc},"ROUTE_TYPE":2,"DEVICE_ID":"{device_id}","BUSINESS_TYPE":{bt},"TRANS_FLAGS":2,"SESSION_KEY":"{key}"}}"#,

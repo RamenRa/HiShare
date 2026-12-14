@@ -16,7 +16,9 @@ pub(super) fn preallocate(file: &std::fs::File, size: u64, debug: bool) {
     }
 
     let allocation = size.min(i64::MAX as u64) as i64;
-    let info = FILE_ALLOCATION_INFO { AllocationSize: allocation };
+    let info = FILE_ALLOCATION_INFO {
+        AllocationSize: allocation,
+    };
     let ok = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle() as *mut core::ffi::c_void,
@@ -48,7 +50,6 @@ pub(super) struct ActiveFile {
 }
 
 pub(super) enum Finished {
-
     Saved(PathBuf),
 
     Text { buf: Vec<u8>, overflow: bool },
@@ -67,7 +68,10 @@ impl ActiveFile {
             }
             let capacity = declared.min(clip::MAX_BYTES as u64) as usize;
             return Ok(ActiveFile {
-                sink: Sink::Text { buf: Vec::with_capacity(capacity), overflow: false },
+                sink: Sink::Text {
+                    buf: Vec::with_capacity(capacity),
+                    overflow: false,
+                },
                 path: PathBuf::from(name),
                 part: PathBuf::new(),
                 written: 0,
@@ -91,7 +95,6 @@ impl ActiveFile {
         match &mut self.sink {
             Sink::Disk(file) => file.write_all(data)?,
             Sink::Text { buf, overflow } => {
-
                 if !*overflow {
                     if buf.len() + data.len() > clip::MAX_BYTES {
                         *overflow = true;
@@ -108,7 +111,12 @@ impl ActiveFile {
     }
 
     pub(super) fn finish(self, dest: &Path) -> std::io::Result<Finished> {
-        let ActiveFile { sink, path, part, written: _ } = self;
+        let ActiveFile {
+            sink,
+            path,
+            part,
+            written: _,
+        } = self;
         match sink {
             Sink::Text { buf, overflow } => Ok(Finished::Text { buf, overflow }),
             Sink::Disk(mut file) => {
@@ -140,7 +148,10 @@ impl ActiveFile {
 }
 
 pub(super) fn part_path(target: &Path) -> PathBuf {
-    let mut name = target.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    let mut name = target
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
     name.push(".part");
     target.with_file_name(name)
 }
@@ -149,7 +160,13 @@ pub(super) fn sanitize(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
     let cleaned: String = base
         .chars()
-        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || "<>:\"|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
@@ -165,10 +182,8 @@ pub(super) fn safe_rel_segments(rel: &str) -> Vec<String> {
     rel.split(['/', '\\'])
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-
         .filter(|s| !(s.len() == 2 && s.ends_with(':')))
         .map(sanitize)
-
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -220,7 +235,6 @@ pub(super) fn create_part_atomic(
     dest: &Path,
     rel: &str,
 ) -> std::io::Result<(PathBuf, PathBuf, std::fs::File)> {
-
     let segs = safe_rel_segments(rel);
     let (parent, name) = match segs.split_last() {
         Some((last, rest)) => {
@@ -284,10 +298,7 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hishare-sink-{}-{tag}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("hishare-sink-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -319,7 +330,11 @@ mod tests {
             }
             Finished::Saved(p) => panic!("文本被落盘了：{}", p.display()),
         }
-        assert!(entries(&dir).is_empty(), "目录必须干干净净：{:?}", entries(&dir));
+        assert!(
+            entries(&dir).is_empty(),
+            "目录必须干干净净：{:?}",
+            entries(&dir)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

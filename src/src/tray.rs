@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -19,7 +19,9 @@ mod menu;
 use dialogs::*;
 use menu::*;
 
-pub use dialogs::{open_or_pick_dest, send_clipboard_now};
+pub use dialogs::{
+    open_or_pick_dest, send_clipboard_all_online, send_clipboard_now, send_clipboard_to,
+};
 
 const WM_APP: u32 = 0x8000;
 const WM_TRAY: u32 = WM_APP + 1;
@@ -66,7 +68,11 @@ pub fn log_line(text: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = writeln!(file, "[{stamp}] pid={} {text}", std::process::id());
     }
 }
@@ -106,7 +112,6 @@ pub fn set_dest(dest: &str) {
 }
 
 pub fn notify(title: &str, body: &str) {
-
     if crate::toast::push(title, body) {
         return;
     }
@@ -180,12 +185,7 @@ fn copy_wide<const N: usize>(dst: &mut [u16; N], text: &str) {
 
 pub(super) fn message_box(owner: HWND, text: &str, flags: u32) {
     unsafe {
-        MessageBoxW(
-            owner,
-            wide(text).as_ptr(),
-            wide("HiShare").as_ptr(),
-            flags,
-        );
+        MessageBoxW(owner, wide(text).as_ptr(), wide("HiShare").as_ptr(), flags);
     }
 }
 
@@ -216,7 +216,10 @@ pub fn refresh_tooltip() {
             "未选发送目标".to_string()
         }
     } else if offline > 0 {
-        format!("{}（{offline} 台离线）", target_summary(&targets, "发送给 "))
+        format!(
+            "{}（{offline} 台离线）",
+            target_summary(&targets, "发送给 ")
+        )
     } else {
         target_summary(&targets, "发送给 ")
     };
@@ -234,12 +237,14 @@ pub fn refresh_tooltip() {
 
 pub fn enable_dpi_awareness() {
     unsafe {
-        let lib = windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide("user32.dll").as_ptr());
+        let lib =
+            windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide("user32.dll").as_ptr());
         if lib.is_null() {
             return;
         }
         let get = |name: &[u8]| -> Option<usize> {
-            let addr = windows_sys::Win32::System::LibraryLoader::GetProcAddress(lib, name.as_ptr());
+            let addr =
+                windows_sys::Win32::System::LibraryLoader::GetProcAddress(lib, name.as_ptr());
             addr.map(|f| f as usize)
         };
 
@@ -257,7 +262,6 @@ pub fn enable_dpi_awareness() {
 }
 
 pub fn run_loop() -> i32 {
-
     crate::report::install(log_line, |_| {}, || {});
 
     unsafe {
@@ -373,7 +377,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TRAY => {
             let event = (lparam & 0xFFFF) as u32;
             if event == WM_LBUTTONDBLCLK as u32 {
-
                 crate::dropzone::toggle();
             } else if event == WM_RBUTTONUP as u32 || event == WM_CONTEXTMENU as u32 {
                 show_menu(hwnd);
@@ -391,7 +394,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DUP_START => {
-
             crate::dropzone::show();
             refresh_tooltip();
             log_line("[启动] 又开了一次，已提示「已在运行」并叫回投递窗");
@@ -449,7 +451,6 @@ fn run_command(hwnd: HWND, id: usize) {
                 }
             }
             ID_TARGET_RESCAN => {
-
                 let devices = crate::peers::prune_offline();
                 crate::discovery::request_scan();
                 log_line(&format!("[目标] 重新扫描：清除 {devices} 台离线设备"));
@@ -497,13 +498,11 @@ fn peer_at(index: usize) -> Option<crate::peers::PeerInfo> {
 
 pub fn alert(title: &str, body: &str) {
     if ALERT_BUSY.swap(true, Ordering::SeqCst) {
-
         return;
     }
     let title = title.to_string();
     let body = body.to_string();
     std::thread::spawn(move || {
-
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::notice::show(&title, &body);
         }));
@@ -534,7 +533,6 @@ pub fn active() -> bool {
 
 #[allow(dead_code)]
 fn _assert_send_sync() {
-
     fn assert<T: Send + Sync>() {}
     assert::<AtomicI64>();
 }
@@ -552,9 +550,12 @@ mod menu_text_tests {
             host: "192.168.1.9".to_string(),
             port: 1234,
             kind: kind.to_string(),
+            protocol: crate::peers::PeerProtocol::HuaweiShare,
             seen: Instant::now().checked_sub(age).unwrap_or_else(Instant::now),
             gap: Duration::ZERO,
             accepts: true,
+            trans_state: crate::peers::TransState::Online,
+            received_paths: Vec::new(),
         }
     }
 
@@ -572,7 +573,10 @@ mod menu_text_tests {
         p.accepts = false;
         let line = peer_line(&p);
         assert!(line.contains("离线"), "{line}");
-        assert!(!line.contains("关了"), "不再单独提示「关了分享」，统一算离线：{line}");
+        assert!(
+            !line.contains("关了"),
+            "不再单独提示「关了分享」，统一算离线：{line}"
+        );
         assert!(line.contains("手机"), "{line}");
         assert!(!line.contains('●') && !line.contains('○'), "{line}");
     }
@@ -583,7 +587,10 @@ mod menu_text_tests {
         assert!(line.starts_with("HUAWEI MatePad"), "{line}");
         assert!(line.contains("平板"), "{line}");
         assert!(line.contains("离线"), "{line}");
-        assert!(!line.contains("分钟前"), "离线只写「离线」，不写多久以前：{line}");
+        assert!(
+            !line.contains("分钟前"),
+            "离线只写「离线」，不写多久以前：{line}"
+        );
         assert!(!line.contains('○'), "{line}");
         assert!(!line.contains('●'), "{line}");
     }
@@ -600,7 +607,10 @@ mod menu_text_tests {
         let a = peer("nova 14 Ultra", "phone", Duration::from_secs(1));
         let b = peer("MatePad", "tablet", Duration::from_secs(1));
         assert_eq!(target_summary(&[], "发送目标："), "发送目标：未选择");
-        assert_eq!(target_summary(&[a.clone()], "发送目标："), "发送目标：nova 14 Ultra");
+        assert_eq!(
+            target_summary(&[a.clone()], "发送目标："),
+            "发送目标：nova 14 Ultra"
+        );
         assert_eq!(
             target_summary(&[a.clone(), b], "发送目标："),
             "发送目标：nova 14 Ultra 等 2 台"
@@ -614,7 +624,6 @@ mod menu_text_tests {
 
     #[test]
     fn ampersand_in_name_is_escaped_for_menus() {
-
         let line = peer_line(&peer("R&D-PC", "computer", Duration::from_secs(3)));
         assert!(line.contains("R&&D-PC"), "{line}");
         assert!(!line.contains('\t'));
@@ -668,7 +677,6 @@ mod menu_text_tests {
 
     #[test]
     fn menu_lists_peers_with_state_and_actions() {
-
         let _g = crate::peers::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -694,9 +702,7 @@ mod menu_text_tests {
                 "{text}"
             );
             assert!(
-                labels
-                    .iter()
-                    .any(|l| l.contains("测试平板乙（平板）")),
+                labels.iter().any(|l| l.contains("测试平板乙（平板）")),
                 "{text}"
             );
             assert!(
@@ -721,12 +727,12 @@ mod menu_text_tests {
                 "{text}"
             );
 
-            assert!(
-                labels.iter().any(|l| l.contains("开机自启动")),
-                "{text}"
-            );
+            assert!(labels.iter().any(|l| l.contains("开机自启动")), "{text}");
 
-            let pos_tab = labels.iter().position(|l| l.contains("测试平板乙")).unwrap();
+            let pos_tab = labels
+                .iter()
+                .position(|l| l.contains("测试平板乙"))
+                .unwrap();
             let pos_ph = labels.iter().position(|l| l.contains("测试机甲")).unwrap();
             assert!(pos_tab < pos_ph, "菜单顺序不稳定: {text}");
 
@@ -744,9 +750,23 @@ mod menu_text_tests {
 
         crate::peers::upsert("", "在线甲", "10.78.0.1", 4001, "phone", true);
         crate::peers::upsert("", "在线乙", "10.78.0.2", 4002, "tablet", true);
-        crate::peers::upsert_aged("", "熄屏丙", "10.78.0.3", 4003, "phone", Duration::from_secs(30));
+        crate::peers::upsert_aged(
+            "",
+            "熄屏丙",
+            "10.78.0.3",
+            4003,
+            "phone",
+            Duration::from_secs(30),
+        );
 
-        crate::peers::upsert_aged("", "很久以前", "10.78.0.4", 4004, "phone", Duration::from_secs(3600));
+        crate::peers::upsert_aged(
+            "",
+            "很久以前",
+            "10.78.0.4",
+            4004,
+            "phone",
+            Duration::from_secs(3600),
+        );
 
         let picked = crate::peers::snapshot()
             .into_iter()
@@ -780,10 +800,20 @@ mod menu_text_tests {
                 "离线一小时也只是灰着，不许消失：{text}"
             );
             assert!(text.contains("重新扫描局域网"), "{text}");
-            assert!(text.contains("清除选择"), "已经勾了设备，要给清除入口：{text}");
+            assert!(
+                text.contains("清除选择"),
+                "已经勾了设备，要给清除入口：{text}"
+            );
         }
 
-        crate::peers::upsert_aged("", "在线甲", "10.78.0.1", 4001, "phone", Duration::from_secs(30));
+        crate::peers::upsert_aged(
+            "",
+            "在线甲",
+            "10.78.0.1",
+            4001,
+            "phone",
+            Duration::from_secs(30),
+        );
         unsafe {
             let menu = build_menu();
             let labels = menu_labels(menu);
@@ -836,7 +866,10 @@ mod menu_text_tests {
 
     #[test]
     fn peer_name_omits_unknown_kind() {
-        assert_eq!(peer_name(&peer("手机", "phone", Duration::ZERO)), "手机（手机）");
+        assert_eq!(
+            peer_name(&peer("手机", "phone", Duration::ZERO)),
+            "手机（手机）"
+        );
         assert_eq!(peer_name(&peer("怪东西", "", Duration::ZERO)), "怪东西");
     }
 }

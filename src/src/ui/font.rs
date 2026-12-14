@@ -14,11 +14,8 @@ pub const WEIGHT_NORMAL: i32 = 400;
 pub const WEIGHT_BOLD: i32 = 700;
 
 const FAMILIES: &[&str] = &[
-
     "Microsoft YaHei UI",
-
     "Microsoft YaHei",
-
     "HarmonyOS Sans SC",
     "MiSans",
     "SimHei",
@@ -52,7 +49,6 @@ fn installed_faces() -> &'static [String] {
     FACES.get_or_init(|| {
         let mut names: Vec<String> = Vec::new();
         unsafe {
-
             let hdc = GetDC(std::ptr::null_mut());
             if hdc.is_null() {
                 return names;
@@ -87,9 +83,7 @@ fn chosen_face() -> &'static str {
                 }
             }
         }
-        picked_face()
-            .unwrap_or(crate::ui::theme::FACE)
-            .to_string()
+        picked_face().unwrap_or(crate::ui::theme::FACE).to_string()
     })
 }
 
@@ -114,9 +108,7 @@ unsafe fn log_actual(hf: *mut c_void) {
     if actual.eq_ignore_ascii_case(want) {
         crate::report::log(&format!("[提示] 字体：{actual}"));
     } else {
-        crate::report::log(&format!(
-            "[提示] 字体：{want} 取不到，系统换成了 {actual}"
-        ));
+        crate::report::log(&format!("[提示] 字体：{want} 取不到，系统换成了 {actual}"));
     }
 }
 
@@ -149,7 +141,6 @@ mod tests {
 
     #[test]
     fn weights_match_win32() {
-
         assert_eq!(WEIGHT_NORMAL, 400);
         assert_eq!(WEIGHT_BOLD, 700);
     }
@@ -160,9 +151,11 @@ mod tests {
 
     #[test]
     fn prefers_the_font_everyone_has() {
-
         assert_eq!(
-            pick(&have(&["HarmonyOS Sans SC", "Microsoft YaHei UI"]), FAMILIES),
+            pick(
+                &have(&["HarmonyOS Sans SC", "Microsoft YaHei UI"]),
+                FAMILIES
+            ),
             Some("Microsoft YaHei UI")
         );
         assert_eq!(
@@ -173,29 +166,26 @@ mod tests {
 
     #[test]
     fn falls_back_when_yahei_is_missing() {
-
         assert_eq!(
             pick(&have(&["HarmonyOS Sans SC", "SimSun"]), FAMILIES),
             Some("HarmonyOS Sans SC")
         );
-        assert_eq!(
-            pick(&have(&["SimHei", "SimSun"]), FAMILIES),
-            Some("SimHei")
-        );
+        assert_eq!(pick(&have(&["SimHei", "SimSun"]), FAMILIES), Some("SimHei"));
     }
 
     #[test]
     fn picks_by_priority_not_by_install_order() {
-
         assert_eq!(
-            pick(&have(&["SimHei", "Microsoft YaHei", "Microsoft YaHei UI"]), FAMILIES),
+            pick(
+                &have(&["SimHei", "Microsoft YaHei", "Microsoft YaHei UI"]),
+                FAMILIES
+            ),
             Some("Microsoft YaHei UI")
         );
     }
 
     #[test]
     fn picks_nothing_when_none_are_installed() {
-
         assert_eq!(pick(&have(&["SimSun", "Arial"]), FAMILIES), None);
     }
 

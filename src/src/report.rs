@@ -60,7 +60,10 @@ fn default_paint(p: &Progress) {
     let mb = p.written as f64 / 1_048_576.0;
     let total_mb = p.total as f64 / 1_048_576.0;
     match p.peer_pct {
-        None => print!("\r[{bar}] {pct:5.1}%  {mb:>7.1}/{total_mb:.1} MB  {:>5.1} MB/s", p.speed_mb),
+        None => print!(
+            "\r[{bar}] {pct:5.1}%  {mb:>7.1}/{total_mb:.1} MB  {:>5.1} MB/s",
+            p.speed_mb
+        ),
         Some(peer) => print!(
             "\r[{bar}] {pct:5.1}%  {mb:>7.1}/{total_mb:.1} MB  {:>5.1} MB/s  对方 {peer:5.1}%",
             p.speed_mb
@@ -79,7 +82,6 @@ mod tests {
 
     #[test]
     fn default_sinks_are_usable_without_install() {
-
         progress(&Progress {
             written: 1,
             total: 2,

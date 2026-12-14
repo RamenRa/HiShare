@@ -4,13 +4,13 @@ use std::time::{Duration, Instant};
 
 use rand::RngCore;
 
+use super::dfile::ov;
+use super::*;
 use crate::channel::Channel;
 use crate::crypto;
-use crate::transmit::{build_offer, load_or_create_identity};
 use crate::transfer;
+use crate::transmit::{build_offer, load_or_create_identity};
 use crate::{auth, Error, Result};
-use super::*;
-use super::dfile::ov;
 
 const MAX_FILES_PER_TRANSACTION: usize = 100;
 
@@ -26,11 +26,7 @@ pub(super) struct Handshake {
     pub is_tablet: bool,
 }
 
-pub(super) fn do_handshake(
-    peer_ip: &str,
-    peer_port: u16,
-    log: &dyn Fn(&str),
-) -> Result<Handshake> {
+pub(super) fn do_handshake(peer_ip: &str, peer_port: u16, log: &dyn Fn(&str)) -> Result<Handshake> {
     let private = load_or_create_identity(None)?;
     let public_der = crypto::public_der(&private).map_err(Error::Crypto)?;
     let device_hash: Vec<u8> = crate::device_hash(&public_der)?.into_bytes();
@@ -112,9 +108,7 @@ pub(super) fn do_handshake(
     if !cap_is_probe {
         let (cap_mode, cap_body) = auth::open_envelope(&capability_response)?;
 
-        let has_cap_tag = transfer::tlv_list(&cap_body)?
-            .iter()
-            .any(|(t, _)| *t == 3);
+        let has_cap_tag = transfer::tlv_list(&cap_body)?.iter().any(|(t, _)| *t == 3);
         let is_next_recv = transfer::tlv_list(&cap_body)?
             .iter()
             .any(|(t, v)| *t == 1 && v.windows(9).any(|w| w == b"next_recv"));
@@ -122,7 +116,6 @@ pub(super) fn do_handshake(
             return Err(Error::Protocol("对方未回应能力协商".into()));
         }
         if is_next_recv {
-
             log("收到 next_recv，等预交换探针（mode=2）后再发公钥");
             let deadline = Instant::now() + Duration::from_secs(8);
             let mut got_probe = false;
@@ -199,7 +192,12 @@ pub(super) fn send_once(
     progress: &Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Report> {
-    let Collected { files, skipped, top_dirs, empty_dirs } = collect(paths)?;
+    let Collected {
+        files,
+        skipped,
+        top_dirs,
+        empty_dirs,
+    } = collect(paths)?;
     if skipped > 0 {
         log(&format!("已跳过 {skipped} 个空目录/非文件条目"));
     }
@@ -225,7 +223,6 @@ pub(super) fn send_once(
         is_tablet,
         ..
     } = {
-
         ov::set_batch(files.len());
         ov::set_outgoing(true);
         ov::preparing(files.first().map(|f| f.name.as_str()).unwrap_or("正在准备"));
@@ -234,7 +231,12 @@ pub(super) fn send_once(
     };
 
     let offer = build_offer(&names, total, display_name, None, peer.is_apple(), top_dirs)?;
-    channel.transmit(&transfer::seal_encrypted_frame(&device_hash, &key, &offer, 5)?)?;
+    channel.transmit(&transfer::seal_encrypted_frame(
+        &device_hash,
+        &key,
+        &offer,
+        5,
+    )?)?;
     let scope_text = if top_dirs > 0 {
         format!("{top_dirs} 个文件夹 · ")
     } else {
@@ -277,16 +279,17 @@ pub(super) fn send_once(
     let deadline = Instant::now() + Duration::from_secs(120);
 
     while Instant::now() < deadline {
-
         let wire_frame = match channel.try_read_frame(Duration::from_millis(200)) {
             Ok(Some(f)) => f,
             Ok(None) => {
                 if cancel.load(Ordering::Relaxed) {
-
                     send_sender_cancel(&mut channel, &device_hash, &key, &mut sequence);
 
                     std::thread::sleep(CANCEL_WAIT);
-                    crate::trace::note("control", "尚未开始传输时取消：已发 senderCancel，关闭控制通道");
+                    crate::trace::note(
+                        "control",
+                        "尚未开始传输时取消：已发 senderCancel，关闭控制通道",
+                    );
                     return Err(Error::Protocol("已取消发送（对方尚未接收）".into()));
                 }
                 continue;
@@ -379,15 +382,21 @@ pub(super) fn send_once(
         };
 
         if header.0 == PEER_META_FRAME {
-
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&plain) {
                 let name = v.get("DEVICE_NAME").and_then(|x| x.as_str()).unwrap_or("");
-                let tid = v.get("DEVICE_TYPE_ID").and_then(|x| x.as_u64()).unwrap_or(0);
+                let tid = v
+                    .get("DEVICE_TYPE_ID")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
                 if !name.is_empty() {
                     transfer::note_peer_device(name, tid);
                     log(&format!(
                         "[对端设备] {name} DEVICE_TYPE_ID={tid}{}",
-                        if transfer::peer_is_apple() { "（Apple 端）" } else { "" }
+                        if transfer::peer_is_apple() {
+                            "（Apple 端）"
+                        } else {
+                            ""
+                        }
                     ));
                 }
             }
@@ -452,12 +461,11 @@ pub(super) fn send_once(
             continue;
         }
 
-        let value: serde_json::Value = match serde_json::from_slice(
-            plain.strip_suffix(&[0]).unwrap_or(&plain),
-        ) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
+        let value: serde_json::Value =
+            match serde_json::from_slice(plain.strip_suffix(&[0]).unwrap_or(&plain)) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
 
         if header.0 == CHANNEL_BYTES && header.1 == 16 && header.3 == 1 {
             let ip = value["P2P_IP"].as_str().unwrap_or("").to_string();
@@ -474,12 +482,14 @@ pub(super) fn send_once(
             let raw = chan.read_channel_frame(Duration::from_secs(8))?;
             let wrapped = crate::frame_encode(21, 0, 0, &raw)?;
             let (ack_header, ack_plain) = transfer::parse_channel_frame(&wrapped, &key)?;
-            let ack: serde_json::Value = serde_json::from_slice(
-                ack_plain.strip_suffix(&[0]).unwrap_or(&ack_plain),
-            )
-            .map_err(|_| Error::Format)?;
+            let ack: serde_json::Value =
+                serde_json::from_slice(ack_plain.strip_suffix(&[0]).unwrap_or(&ack_plain))
+                    .map_err(|_| Error::Format)?;
 
-            if ack_header.1 != 6 || (ack_header.3 != 0x95 && ack_header.3 != 0x91) || ack["CODE"] != 1 {
+            if ack_header.1 != 6
+                || (ack_header.3 != 0x95 && ack_header.3 != 0x91)
+                || ack["CODE"] != 1
+            {
                 return Err(Error::Protocol(format!(
                     "byte 通道握手被拒绝（flags=0x{:02X}）",
                     ack_header.3
@@ -540,7 +550,11 @@ pub(super) fn send_once(
                 profile.capability,
                 profile.caps_check,
                 profile.data_frame_size,
-                if peer.is_apple() { "（Apple 档）" } else { "（鸿蒙档）" }
+                if peer.is_apple() {
+                    "（Apple 档）"
+                } else {
+                    "（鸿蒙档）"
+                }
             ));
             chan.transmit(&profile.encode())?;
 
@@ -550,7 +564,9 @@ pub(super) fn send_once(
             };
             let (kind, _flags, _sess, _trans, size) = transfer::parse_dfile_header(&reply)?;
             if kind != 8 {
-                return Err(Error::Protocol(format!("DFile settings 应答异常 kind={kind}")));
+                return Err(Error::Protocol(format!(
+                    "DFile settings 应答异常 kind={kind}"
+                )));
             }
             let payload = &reply[8..8 + size];
 
@@ -642,7 +658,6 @@ pub(super) fn send_once(
                 let mut group_no: u16 = 0;
                 for group in files.chunks(MAX_FILES_PER_TRANSACTION) {
                     if group_no > 0 {
-
                         let gap: u64 = crate::env::num("HISHARE_BATCH_GAP_MS", 500);
                         std::thread::sleep(Duration::from_millis(gap));
                     }
@@ -719,10 +734,12 @@ pub(super) fn send_once(
         }
     }
 
-    Err(Error::Protocol(if !code3_sent {
-        "等待手机准备通道超时（对方可能未点接受）"
-    } else {
-        "通道协商超时"
-    }
-    .into()))
+    Err(Error::Protocol(
+        if !code3_sent {
+            "等待手机准备通道超时（对方可能未点接受）"
+        } else {
+            "通道协商超时"
+        }
+        .into(),
+    ))
 }

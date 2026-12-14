@@ -40,7 +40,6 @@ pub(super) fn merge_manifest(
             continue;
         }
         if fsize == 0 {
-
             crate::trace::note(
                 "file#1",
                 &format!("清单里 {name} 是 0 字节，按空文件接受（ACK 后收尾时创建）"),
@@ -54,10 +53,7 @@ pub(super) fn merge_manifest(
         }
 
         if expected.len() + empty.len() >= MAX_MANIFEST {
-            crate::trace::note(
-                "file#1",
-                &format!("清单超过 {MAX_MANIFEST} 条，其余忽略"),
-            );
+            crate::trace::note("file#1", &format!("清单超过 {MAX_MANIFEST} 条，其余忽略"));
             break;
         }
         expected.push((id, fsize, name));

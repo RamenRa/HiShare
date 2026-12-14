@@ -47,7 +47,10 @@ pub(super) struct PartGuard {
 
 impl PartGuard {
     pub(super) fn new() -> Self {
-        Self { path: None, keep: false }
+        Self {
+            path: None,
+            keep: false,
+        }
     }
     pub(super) fn track(&mut self, p: PathBuf) {
         self.path = Some(p);
@@ -67,7 +70,9 @@ impl Drop for PartGuard {
         }
         if let Some(p) = self.path.take() {
             match std::fs::remove_file(&p) {
-                Ok(()) => crate::trace::note("file#1", &format!("已删除未完成文件 {}", p.display())),
+                Ok(()) => {
+                    crate::trace::note("file#1", &format!("已删除未完成文件 {}", p.display()))
+                }
                 Err(e) => crate::trace::note(
                     "file#1",
                     &format!("删除未完成文件失败 {}：{e}", p.display()),

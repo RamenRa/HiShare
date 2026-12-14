@@ -72,9 +72,8 @@ fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], counter: u32, data: &mut [u8])
 }
 
 fn poly1305(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
-    let ld = |b: &[u8], o: usize| -> u32 {
-        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
-    };
+    let ld =
+        |b: &[u8], o: usize| -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) };
     let r0 = ld(key, 0) & 0x3ff_ffff;
     let r1 = (ld(key, 3) >> 2) & 0x3ff_ff03;
     let r2 = (ld(key, 6) >> 4) & 0x3ff_c0ff;
@@ -277,7 +276,10 @@ mod tests {
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]

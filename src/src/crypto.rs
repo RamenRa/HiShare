@@ -20,7 +20,6 @@ pub fn to_pem(key: &RsaPrivateKey) -> CryptoResult<String> {
 pub fn from_pem(pem: &str) -> CryptoResult<RsaPrivateKey> {
     let key = RsaPrivateKey::from_pkcs8_pem(pem).map_err(|e| format!("PEM 解析失败: {e}"))?;
     if key.size() != 256 {
-
         return Err("身份密钥必须是 RSA-2048".into());
     }
     Ok(key)

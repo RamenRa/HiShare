@@ -127,14 +127,7 @@ pub fn draw_arc_aa(
             (a.set_start_cap)(pen, LINE_CAP_ROUND);
             (a.set_end_cap)(pen, LINE_CAP_ROUND);
             (a.draw_arc)(
-                g,
-                pen,
-                x as f32,
-                y as f32,
-                w as f32,
-                h as f32,
-                start_deg,
-                sweep_deg,
+                g, pen, x as f32, y as f32, w as f32, h as f32, start_deg, sweep_deg,
             );
             (a.delete_pen)(pen);
         }

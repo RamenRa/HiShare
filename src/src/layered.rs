@@ -4,11 +4,11 @@ use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, GetDC, ReleaseDC, SelectObject, BI_RGB, BITMAPINFO,
-    BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+    CreateCompatibleDC, CreateDIBSection, GetDC, ReleaseDC, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    UpdateLayeredWindow, UPDATE_LAYERED_WINDOW_FLAGS, ULW_ALPHA,
+    UpdateLayeredWindow, ULW_ALPHA, UPDATE_LAYERED_WINDOW_FLAGS,
 };
 
 unsafe impl Send for Canvas {}
@@ -48,7 +48,14 @@ impl Canvas {
         bmi.bmiHeader.biCompression = BI_RGB;
 
         let mut bits: *mut c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let dib = CreateDIBSection(
+            screen,
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         let mem = CreateCompatibleDC(screen);
         ReleaseDC(std::ptr::null_mut(), screen);
         if dib.is_null() || mem.is_null() || bits.is_null() {
@@ -147,7 +154,10 @@ impl Canvas {
     fn rebuild_mask(&mut self, radius: i32) {
         let r = radius.max(0);
         let pad = self.pad.max(0);
-        if r == self.mask_radius && pad == self.mask_pad && self.mask.len() == (self.w * self.h) as usize {
+        if r == self.mask_radius
+            && pad == self.mask_pad
+            && self.mask.len() == (self.w * self.h) as usize
+        {
             return;
         }
         let (w, h) = (self.w, self.h);
@@ -228,7 +238,10 @@ impl Canvas {
         }
 
         let mut pt_dst = POINT { x, y };
-        let size = SIZE { cx: self.w, cy: self.h };
+        let size = SIZE {
+            cx: self.w,
+            cy: self.h,
+        };
         let pt_src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: 0,
@@ -270,9 +283,7 @@ impl Drop for Canvas {
     }
 }
 
-pub fn canvas_info(
-    slot: Option<&std::sync::Mutex<Option<Canvas>>>,
-) -> Option<(HDC, i32, i32)> {
+pub fn canvas_info(slot: Option<&std::sync::Mutex<Option<Canvas>>>) -> Option<(HDC, i32, i32)> {
     let slot = slot?;
     let Ok(mut guard) = slot.lock() else {
         return None;
@@ -318,7 +329,8 @@ pub fn round_rect_sdf(px: f32, py: f32, x1: f32, y1: f32, x2: f32, y2: f32, r: f
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-pub fn corner_alpha(x: i32, y: i32, w: i32, h: i32, r: i32) -> u8 {    if r <= 0 {
+pub fn corner_alpha(x: i32, y: i32, w: i32, h: i32, r: i32) -> u8 {
+    if r <= 0 {
         return 255;
     }
     let (cx, cy) = if x < r && y < r {
@@ -366,13 +378,15 @@ mod tests {
 
     #[test]
     fn sdf_matches_the_rect_it_describes() {
-
         let d = |x: f32, y: f32| round_rect_sdf(x, y, 10.0, 10.0, 110.0, 60.0, 8.0);
         assert!(d(60.0, 35.0) < -20.0, "正中该是「深在内部」");
         assert!(d(5.0, 35.0) > 0.0 && d(5.0, 35.0) < 6.0, "左边 5px 外");
         assert!(d(120.0, 35.0) > 9.0, "右边 10px 外");
 
         let corner = d(10.0, 10.0);
-        assert!((corner - 3.31).abs() < 0.2, "圆角外该比直角更远，实际 {corner}");
+        assert!(
+            (corner - 3.31).abs() < 0.2,
+            "圆角外该比直角更远，实际 {corner}"
+        );
     }
 }

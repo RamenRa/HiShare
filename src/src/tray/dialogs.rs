@@ -13,12 +13,8 @@ pub fn open_or_pick_dest(owner: HWND) {
         unsafe { open_folder(&text) };
         return;
     }
-    log_line(&format!(
-        "接收目录不存在：{}，弹选择框",
-        dest.display()
-    ));
+    log_line(&format!("接收目录不存在：{}，弹选择框", dest.display()));
     unsafe {
-
         let _ = windows_sys::Win32::System::Com::CoInitializeEx(
             std::ptr::null(),
             windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32,
@@ -53,15 +49,71 @@ pub fn send_clipboard_now(owner: HWND) {
         alert("没有可用的发送目标", hint);
         return;
     }
+    send_clipboard_targets(owner, targets, "正在发送剪贴板");
+}
+
+pub fn send_clipboard_all_online(owner: HWND) {
+    let targets: Vec<_> = crate::peers::all_peers()
+        .into_iter()
+        .filter(crate::peers::online)
+        .collect();
+    if targets.is_empty() {
+        alert(
+            "没有在线设备",
+            "设备上线并开启华为分享后，右键即可群发剪贴板内容。",
+        );
+        return;
+    }
+    send_clipboard_targets(owner, targets, "正在群发剪贴板");
+}
+
+pub fn send_clipboard_to(owner: HWND, peer: crate::peers::PeerInfo) {
+    send_clipboard_targets(owner, vec![peer], "正在发送剪贴板");
+}
+
+fn send_clipboard_targets(owner: HWND, targets: Vec<crate::peers::PeerInfo>, title: &str) {
     unsafe {
-        let Some((path, summary)) = clipboard_file(owner) else {
+        let Some(text) = crate::clipboard::read_text() else {
+            message_box(
+                owner,
+                "剪贴板里没有文本。图片和文件请用「发送文件到手机」。",
+                MB_OK | MB_ICONINFORMATION,
+            );
             return;
         };
-        match crate::dispatch::send_many(targets, vec![path], device_name()) {
-            Ok(_) => notify("正在发送剪贴板", &summary),
-            Err(e) => {
-                message_box(owner, &e, MB_OK | MB_ICONWARNING);
+        let summary = crate::clipboard::preview(&text, 24);
+        let mut started = 0usize;
+        let mut first_error = None;
+        let mut huawei_path = None;
+        for peer in targets {
+            let result = if peer.protocol == crate::peers::PeerProtocol::LocalSend {
+                crate::dispatch::send_text_to(peer, text.clone(), device_name())
+            } else {
+                let path = match huawei_path.clone() {
+                    Some(path) => path,
+                    None => match crate::clipboard::write_temp(&text) {
+                        Ok(path) => {
+                            huawei_path = Some(path.clone());
+                            path
+                        }
+                        Err(e) => {
+                            first_error = Some(format!("写入临时文件失败：{e}"));
+                            continue;
+                        }
+                    },
+                };
+                crate::dispatch::send_to(peer, vec![path], device_name())
+            };
+            match result {
+                Ok(_) => started += 1,
+                Err(e) if first_error.is_none() => first_error = Some(e),
+                Err(_) => {}
             }
+        }
+        if started > 0 {
+            notify(title, &summary);
+        } else if let Some(e) = first_error {
+            message_box(owner, &e, MB_OK | MB_ICONWARNING);
         }
     }
 }
@@ -160,35 +212,8 @@ pub(super) unsafe fn choose_dir(owner: HWND) {
     log_line(&format!("接收目录 -> {text}"));
 }
 
-pub(super) unsafe fn clipboard_file(owner: HWND) -> Option<(PathBuf, String)> {
-    let Some(text) = crate::clipboard::read_text() else {
-        message_box(
-            owner,
-            "剪贴板里没有文本。\n\n目前只支持纯文本，图片和文件请用「发送文件到手机」。",
-            MB_OK | MB_ICONINFORMATION,
-        );
-        return None;
-    };
-    let path = match crate::clipboard::write_temp(&text) {
-        Ok(path) => path,
-        Err(e) => {
-            message_box(owner, &format!("写入临时文件失败：{e}"), MB_OK | MB_ICONERROR);
-            return None;
-        }
-    };
-    Some((path, crate::clipboard::preview(&text, 24)))
-}
-
 pub(super) unsafe fn send_clipboard(owner: HWND, peer: crate::peers::PeerInfo) {
-    let Some((path, summary)) = clipboard_file(owner) else {
-        return;
-    };
-    match crate::dispatch::send_to(peer, vec![path], device_name()) {
-        Ok(_) => notify("正在发送剪贴板", &summary),
-        Err(e) => {
-            message_box(owner, &e, MB_OK | MB_ICONWARNING);
-        }
-    }
+    send_clipboard_targets(owner, vec![peer], "正在发送剪贴板");
 }
 
 pub(super) unsafe fn pick_files(owner: HWND) -> Vec<PathBuf> {

@@ -1,4 +1,4 @@
-# HiShare 1.8.6 · Windows 端
+# HiShareV4 · Windows 端
 
 在 Windows 上直接和**鸿蒙手机**、**iPad / iPhone** 互传文件。局域网直连，
 不装助手客户端、不登录、不走云盘。纯 Rust，**一个 exe 双击就能用**，

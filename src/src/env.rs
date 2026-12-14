@@ -11,7 +11,9 @@ pub fn read(name: &str) -> Option<String> {
     if let Ok(value) = std::env::var(name) {
         return Some(value);
     }
-    let legacy = name.strip_prefix("HISHARE_").map(|rest| format!("HWSHARE_{rest}"))?;
+    let legacy = name
+        .strip_prefix("HISHARE_")
+        .map(|rest| format!("HWSHARE_{rest}"))?;
     std::env::var(legacy).ok()
 }
 
@@ -20,10 +22,7 @@ pub fn text(name: &'static str) -> Option<String> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard
-        .entry(name)
-        .or_insert_with(|| read(name))
-        .clone()
+    guard.entry(name).or_insert_with(|| read(name)).clone()
 }
 
 fn with_cached<R>(name: &'static str, f: impl FnOnce(Option<&str>) -> R) -> R {
@@ -53,7 +52,9 @@ pub fn flag(name: &'static str) -> bool {
 }
 
 pub fn unless_zero(name: &'static str) -> bool {
-    with_cached(name, |value| value.map(|value| value.trim() != "0").unwrap_or(true))
+    with_cached(name, |value| {
+        value.map(|value| value.trim() != "0").unwrap_or(true)
+    })
 }
 
 pub fn num<T: FromStr>(name: &'static str, default: T) -> T {

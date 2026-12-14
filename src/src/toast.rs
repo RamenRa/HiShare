@@ -67,10 +67,7 @@ const FADE_OUT: Duration = Duration::from_millis(200);
 const MIN_AFTER_HOVER: Duration = Duration::from_millis(400);
 const TICK_MS: u32 = 30;
 
-const EX_STYLE: u32 = 0x0000_0008
-    | 0x0008_0000
-    | 0x0000_0080
-    | 0x0800_0000;
+const EX_STYLE: u32 = 0x0000_0008 | 0x0008_0000 | 0x0000_0080 | 0x0800_0000;
 
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_MOUSEMOVE: u32 = 0x0200;
@@ -103,7 +100,6 @@ struct Pending {
 }
 
 impl Pending {
-
     fn push(&mut self, item: Item) -> bool {
         if self.items.iter().any(|i| i.same(&item)) {
             return false;
@@ -120,7 +116,9 @@ impl Pending {
     }
 }
 
-static PENDING: Mutex<Pending> = Mutex::new(Pending { items: VecDeque::new() });
+static PENDING: Mutex<Pending> = Mutex::new(Pending {
+    items: VecDeque::new(),
+});
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static BOOTED: AtomicBool = AtomicBool::new(false);
@@ -137,7 +135,10 @@ pub fn push(title: &str, body: &str) -> bool {
         return false;
     }
     if let Ok(mut q) = PENDING.lock() {
-        q.push(Item { title: title.to_string(), body: body.to_string() });
+        q.push(Item {
+            title: title.to_string(),
+            body: body.to_string(),
+        });
     }
     let tid = THREAD.load(Ordering::SeqCst);
     if tid == 0 {
@@ -153,7 +154,6 @@ fn enabled() -> bool {
 
 fn boot() -> bool {
     if BOOTED.swap(true, Ordering::SeqCst) {
-
         for _ in 0..200 {
             if THREAD.load(Ordering::SeqCst) != 0 {
                 return true;
@@ -186,7 +186,10 @@ fn run(ready: std::sync::mpsc::Sender<bool>) -> bool {
         let mut msg: MSG = std::mem::zeroed();
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
     }
-    THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::SeqCst);
+    THREAD.store(
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() },
+        Ordering::SeqCst,
+    );
     let _ = ready.send(true);
     unsafe { SetTimer(std::ptr::null_mut(), 0, TICK_MS, None) };
 
@@ -226,7 +229,15 @@ fn tick() {
             st.x = x;
             st.y = y;
             unsafe {
-                SetWindowPos(hwnd, std::ptr::null_mut(), x, y, st.w, st.h, SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    x,
+                    y,
+                    st.w,
+                    st.h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
         }
 
@@ -296,7 +307,6 @@ fn show(item: Item, index: usize) {
         EX_STYLE,
         popup::Placement::At(x, y),
     ) else {
-
         BROKEN.store(true, Ordering::SeqCst);
         crate::report::log("[提示] 自绘提示窗创建失败，已退回系统气泡");
         return;
@@ -373,7 +383,6 @@ struct CardState {
 }
 
 impl CardState {
-
     fn apply_real_dpi(&mut self, hwnd: HWND) {
         let real = unsafe { GetDpiForWindow(hwnd) } as i32;
         if real <= 0 || real == self.dpi {
@@ -416,7 +425,8 @@ impl CardState {
         self.deadline.saturating_duration_since(now)
     }
 
-    fn alpha(&self, now: Instant) -> u8 {        if let Some(start) = self.closing {
+    fn alpha(&self, now: Instant) -> u8 {
+        if let Some(start) = self.closing {
             let e = now.saturating_duration_since(start).as_millis();
             let total = FADE_OUT.as_millis().max(1);
             if e >= total {
@@ -458,7 +468,6 @@ unsafe fn paint_bar(canvas: &mut Canvas, dpi: i32, h_win: i32, hovered: bool, ra
     ui_draw::fill(hdc, x, top, x + w, bottom, bg);
     let h = ((bottom - top) as f32 * ratio).round() as i32;
     if h > 0 {
-
         ui_draw::fill(hdc, x, bottom - h, x + w, bottom, BAR_COLOR);
     }
 
@@ -466,11 +475,12 @@ unsafe fn paint_bar(canvas: &mut Canvas, dpi: i32, h_win: i32, hovered: bool, ra
 }
 
 fn render(st: &mut CardState, now: Instant) {
-
     let hovered = st.hovered;
     let ratio = bar_ratio(st.remaining(now));
     let bar_px = (bar_span(st.dpi, st.h) as f32 * ratio).round() as i32;
-    let Some(canvas) = st.canvas.as_mut() else { return };
+    let Some(canvas) = st.canvas.as_mut() else {
+        return;
+    };
     let (w, h) = (canvas.w, canvas.h);
     let hdc = canvas.mem;
     let dpi = st.dpi;
@@ -481,7 +491,6 @@ fn render(st: &mut CardState, now: Instant) {
     let radius = px(RADIUS_LOGICAL);
 
     unsafe {
-
         ui_draw::fill(hdc, 0, 0, w, h, 0x0000_0000);
 
         let bg = if hovered { CARD_BG_HOVER } else { CARD_BG };
@@ -499,16 +508,38 @@ fn render(st: &mut CardState, now: Instant) {
 
         SelectObject(hdc, st.font_title as _);
         SetTextColor(hdc, TEXT_TITLE);
-        let mut r0 = RECT { left: text_left, top: y1 + px(12), right: text_right, bottom: y1 + px(38) };
+        let mut r0 = RECT {
+            left: text_left,
+            top: y1 + px(12),
+            right: text_right,
+            bottom: y1 + px(38),
+        };
         let u0: Vec<u16> = st.title.encode_utf16().collect();
-        DrawTextW(hdc, u0.as_ptr(), u0.len() as i32, &mut r0, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(
+            hdc,
+            u0.as_ptr(),
+            u0.len() as i32,
+            &mut r0,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
 
         SelectObject(hdc, st.font_body as _);
         SetTextColor(hdc, TEXT_BODY);
 
-        let mut r1 = RECT { left: text_left, top: y1 + px(39), right: text_right, bottom: y2 - px(11) };
+        let mut r1 = RECT {
+            left: text_left,
+            top: y1 + px(39),
+            right: text_right,
+            bottom: y2 - px(11),
+        };
         let u1: Vec<u16> = st.body.encode_utf16().collect();
-        DrawTextW(hdc, u1.as_ptr(), u1.len() as i32, &mut r1, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(
+            hdc,
+            u1.as_ptr(),
+            u1.len() as i32,
+            &mut r1,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
 
         canvas.reset_alpha();
         canvas.paint_shadow(radius, px(SHADOW_OFFSET_Y), SHADOW_ALPHA);
@@ -580,7 +611,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_LBUTTONDOWN => {
-
             let state = state_of(hwnd);
             if !state.is_null() {
                 let st = &mut *state;
@@ -616,14 +646,20 @@ mod tests {
     use super::*;
 
     fn item(t: &str, b: &str) -> Item {
-        Item { title: t.to_string(), body: b.to_string() }
+        Item {
+            title: t.to_string(),
+            body: b.to_string(),
+        }
     }
 
     #[test]
     fn same_text_is_dropped_once() {
         let mut q = Pending::default();
         assert!(q.push(item("接收目录已更新", "D:\\收")));
-        assert!(!q.push(item("接收目录已更新", "D:\\收")), "连点两次只该飘一条");
+        assert!(
+            !q.push(item("接收目录已更新", "D:\\收")),
+            "连点两次只该飘一条"
+        );
         assert!(q.push(item("接收目录已更新", "E:\\收")), "内容不同就是两条");
         assert_eq!(q.items.len(), 2);
     }
@@ -634,7 +670,11 @@ mod tests {
         for i in 0..(PENDING_MAX + 5) {
             q.push(item("t", &format!("第 {i} 条")));
         }
-        assert_eq!(q.items.len(), PENDING_MAX, "上限必须收住，否则会攒一堆过期提示");
+        assert_eq!(
+            q.items.len(),
+            PENDING_MAX,
+            "上限必须收住，否则会攒一堆过期提示"
+        );
         assert_eq!(q.items.front().unwrap().body, "第 5 条", "丢的是最旧的");
     }
 
@@ -644,23 +684,43 @@ mod tests {
 
         let (w, h) = (CARD_W + SHADOW_PAD * 2, CARD_H + SHADOW_PAD * 2);
         let (x0, y0) = slot_rect(work, w, h, 0, 96);
-        assert_eq!(x0 + SHADOW_PAD + CARD_W, 1920 - MARGIN, "贴的是卡片的边，不是窗口的边");
-        assert_eq!(y0 + SHADOW_PAD + CARD_H, 1040 - MARGIN, "同上：投影留白不占边距");
+        assert_eq!(
+            x0 + SHADOW_PAD + CARD_W,
+            1920 - MARGIN,
+            "贴的是卡片的边，不是窗口的边"
+        );
+        assert_eq!(
+            y0 + SHADOW_PAD + CARD_H,
+            1040 - MARGIN,
+            "同上：投影留白不占边距"
+        );
 
         let (_, y1) = slot_rect(work, w, h, 1, 96);
-        assert_eq!(y0 - y1, CARD_H + GAP, "第二条要落在第一条正上方，间距按卡片高度算");
+        assert_eq!(
+            y0 - y1,
+            CARD_H + GAP,
+            "第二条要落在第一条正上方，间距按卡片高度算"
+        );
 
         let (w, h) = (w * 3 / 2, h * 3 / 2);
         let (x, y) = slot_rect(work, w, h, 1, 144);
         assert_eq!(x, 1920 - w + SHADOW_PAD * 3 / 2 - MARGIN * 3 / 2);
-        assert_eq!(y, 1040 - h + SHADOW_PAD * 3 / 2 - MARGIN * 3 / 2 - (CARD_H * 3 / 2 + GAP * 3 / 2));
+        assert_eq!(
+            y,
+            1040 - h + SHADOW_PAD * 3 / 2 - MARGIN * 3 / 2 - (CARD_H * 3 / 2 + GAP * 3 / 2)
+        );
     }
 
     #[test]
     fn slot_never_leaves_a_short_work_area() {
-
         let work = (0, 0, 300, 200);
-        let (x, y) = slot_rect(work, CARD_W + SHADOW_PAD * 2, CARD_H + SHADOW_PAD * 2, 2, 96);
+        let (x, y) = slot_rect(
+            work,
+            CARD_W + SHADOW_PAD * 2,
+            CARD_H + SHADOW_PAD * 2,
+            2,
+            96,
+        );
         assert_eq!((x, y), (0, 0));
     }
 
@@ -701,6 +761,10 @@ mod tests {
         let half = FADE_OUT / 2;
         let mid = mk(TTL, Some(half)).alpha(now);
         assert!(mid > 0 && mid < 255, "淡出是渐变的，实际 {mid}");
-        assert_eq!(mk(TTL, Some(FADE_OUT)).alpha(now), 0, "淡出结束必须归零，否则窗口收不掉");
+        assert_eq!(
+            mk(TTL, Some(FADE_OUT)).alpha(now),
+            0,
+            "淡出结束必须归零，否则窗口收不掉"
+        );
     }
 }

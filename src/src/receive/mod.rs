@@ -5,16 +5,19 @@ mod manifest;
 mod opening_payload;
 mod paths;
 
-use cancel::{RECV_CANCEL_TAG, RECV_CANCEL_WAIT, clear_recv_cancel, recv_cancel_requested, take_pending_cancel};
+use cancel::{
+    clear_recv_cancel, recv_cancel_requested, take_pending_cancel, RECV_CANCEL_TAG,
+    RECV_CANCEL_WAIT,
+};
 #[cfg(test)]
 use cancel::{describe_control_body, describe_wire_frame, hex_head};
 use dfile::run_session_once;
 use dfile::wire::dump_tlvs;
-use manifest::{ack_manifest, merge_manifest};
 #[cfg(test)]
 use manifest::MAX_MANIFEST;
+use manifest::{ack_manifest, merge_manifest};
 use opening_payload::accept_connection_inner;
-use paths::{ActiveFile, Finished, create_part_atomic};
+use paths::{create_part_atomic, ActiveFile, Finished};
 #[cfg(test)]
 use paths::{part_path, safe_rel_segments, sanitize, unique_path};
 
@@ -52,7 +55,6 @@ pub struct Session {
 
 #[derive(Debug, Clone)]
 pub struct ClipInfo {
-
     pub bytes: usize,
 
     pub chars: usize,
@@ -106,7 +108,14 @@ pub fn run_session(
     let started = Instant::now();
 
     let progress = Arc::new(AtomicU64::new(0));
-    let outcome = run_session_once(session, control, destination, display_name, timeout, &progress);
+    let outcome = run_session_once(
+        session,
+        control,
+        destination,
+        display_name,
+        timeout,
+        &progress,
+    );
     let received = progress.load(Ordering::Relaxed);
 
     let outcome = outcome.map_err(|e| {
@@ -185,13 +194,11 @@ pub fn toast_for(
     result: Option<&ReceiveResult>,
     err: Option<&Error>,
 ) -> Option<(String, String)> {
-
     let ip = peer.rsplit_once(':').map(|(host, _)| host).unwrap_or(peer);
 
     if let Some(e) = err {
         return Some((
             e.kind().title_for(true).to_string(),
-
             format!("{} · 来自 {ip}", strip_result_word(&e.user_message())),
         ));
     }
@@ -237,7 +244,6 @@ pub fn toast_for(
         }
     }
     if clip_bad && files > 0 {
-
         body.push_str("（剪贴板未更新）");
     }
     body.push_str(&format!(" · 来自 {ip}"));
@@ -271,7 +277,6 @@ mod tests {
 
     #[test]
     fn safe_rel_segments_blocks_traversal() {
-
         assert_eq!(
             safe_rel_segments("测试/7/app-debug (1).apk"),
             vec!["测试", "7", "app-debug (1).apk"]
@@ -283,7 +288,10 @@ mod tests {
 
         assert!(safe_rel_segments("../../../").is_empty());
 
-        assert_eq!(safe_rel_segments("C:/Windows/a.txt"), vec!["Windows", "a.txt"]);
+        assert_eq!(
+            safe_rel_segments("C:/Windows/a.txt"),
+            vec!["Windows", "a.txt"]
+        );
 
         assert_eq!(safe_rel_segments("/abs/path.txt"), vec!["abs", "path.txt"]);
 
@@ -486,7 +494,6 @@ mod tests {
 
     #[test]
     fn clip_failure_alone_is_a_failure_but_not_when_files_arrived() {
-
         let only_text = ok_result(0, 80, Some(clip(false, false, 0, "剪贴板写入失败：被占用")));
         let (title, body) = toast_for("10.0.0.2:1", true, Some(&only_text), None).unwrap();
         assert_eq!(title, "接收失败！");
@@ -508,7 +515,6 @@ mod tests {
 
     #[test]
     fn rejection_and_empty_session_stay_silent() {
-
         let rejected = ok_result(0, 0, None);
         assert!(toast_for("10.0.0.2:1", false, Some(&rejected), None).is_none());
 
@@ -529,7 +535,6 @@ mod tests {
 
     #[test]
     fn duplicated_result_word_is_stripped_from_the_body() {
-
         let e = Error::Network("接收失败：对方中断了分享（已收 72.8 MB）".into());
         let (_, body) = toast_for("192.168.1.5:5684", true, None, Some(&e)).unwrap();
         assert_eq!(body, "对方中断了分享（已收 72.8 MB） · 来自 192.168.1.5");

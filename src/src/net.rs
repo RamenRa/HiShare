@@ -140,10 +140,30 @@ mod tests {
 
     #[test]
     fn unusable_rows_are_dropped() {
-        assert!(nic_from_row(u32::from_ne_bytes([127, 0, 0, 1]), u32::from_ne_bytes([255, 0, 0, 0])).is_none(), "回环");
-        assert!(nic_from_row(u32::from_ne_bytes([169, 254, 3, 9]), u32::from_ne_bytes([255, 255, 0, 0])).is_none(), "自动私有地址");
-        assert!(nic_from_row(u32::from_ne_bytes([10, 0, 0, 5]), 0).is_none(), "掩码为 0");
-        assert!(nic_from_row(u32::from_ne_bytes([10, 0, 0, 5]), u32::MAX).is_none(), "掩码全 1");
+        assert!(
+            nic_from_row(
+                u32::from_ne_bytes([127, 0, 0, 1]),
+                u32::from_ne_bytes([255, 0, 0, 0])
+            )
+            .is_none(),
+            "回环"
+        );
+        assert!(
+            nic_from_row(
+                u32::from_ne_bytes([169, 254, 3, 9]),
+                u32::from_ne_bytes([255, 255, 0, 0])
+            )
+            .is_none(),
+            "自动私有地址"
+        );
+        assert!(
+            nic_from_row(u32::from_ne_bytes([10, 0, 0, 5]), 0).is_none(),
+            "掩码为 0"
+        );
+        assert!(
+            nic_from_row(u32::from_ne_bytes([10, 0, 0, 5]), u32::MAX).is_none(),
+            "掩码全 1"
+        );
     }
 
     #[test]

@@ -13,8 +13,8 @@ use crate::ui::theme::{
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, SelectObject, SetBkMode,
-    SetTextColor, UpdateWindow, DT_CENTER, DT_SINGLELINE, DT_VCENTER, TRANSPARENT
+    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, SelectObject, SetBkMode, SetTextColor,
+    UpdateWindow, DT_CENTER, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -139,7 +139,10 @@ pub struct Answer {
 
 impl Answer {
     fn plain(accepted: bool) -> Self {
-        Self { accepted, drained: Vec::new() }
+        Self {
+            accepted,
+            drained: Vec::new(),
+        }
     }
 }
 
@@ -161,12 +164,23 @@ unsafe fn button_at(hwnd: HWND, x: i32, y: i32) -> usize {
     if y < h - btn_h {
         return 0;
     }
-    if x < w / 2 { 1 } else { 2 }
+    if x < w / 2 {
+        1
+    } else {
+        2
+    }
 }
 
 unsafe fn paint_card(hwnd: HWND) {
-    let Some((hdc, w, h)) = crate::layered::canvas_info(CANVAS.get()) else { return };
-    let rc = RECT { left: 0, top: 0, right: w, bottom: h };
+    let Some((hdc, w, h)) = crate::layered::canvas_info(CANVAS.get()) else {
+        return;
+    };
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
 
     let dpi = CARD_DPI.load(Ordering::SeqCst).max(96);
     let px = |v: i32| v * dpi / 96;
@@ -186,9 +200,20 @@ unsafe fn paint_card(hwnd: HWND) {
     let f_sub = FONT_SUB.load(Ordering::SeqCst);
     if f_sub != 0 {
         SelectObject(hdc, f_sub as _);
-        let mut r = RECT { left: px(24), top: text_top, right: w - px(24), bottom: text_top + px(24) };
+        let mut r = RECT {
+            left: px(24),
+            top: text_top,
+            right: w - px(24),
+            bottom: text_top + px(24),
+        };
         let u16s: Vec<u16> = sub.encode_utf16().collect();
-        DrawTextW(hdc, u16s.as_ptr(), u16s.len() as i32, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        DrawTextW(
+            hdc,
+            u16s.as_ptr(),
+            u16s.len() as i32,
+            &mut r,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+        );
     }
 
     SetTextColor(hdc, COL_MAIN);
@@ -196,21 +221,46 @@ unsafe fn paint_card(hwnd: HWND) {
     if f_main != 0 {
         SelectObject(hdc, f_main as _);
         let top = text_top + px(24) + line_gap;
-        let mut r = RECT { left: px(24), top, right: w - px(24), bottom: btn_top - px(8) };
+        let mut r = RECT {
+            left: px(24),
+            top,
+            right: w - px(24),
+            bottom: btn_top - px(8),
+        };
         let u16s: Vec<u16> = main.encode_utf16().collect();
-        DrawTextW(hdc, u16s.as_ptr(), u16s.len() as i32, &mut r, DT_CENTER | DT_VCENTER | 0x0010);
+        DrawTextW(
+            hdc,
+            u16s.as_ptr(),
+            u16s.len() as i32,
+            &mut r,
+            DT_CENTER | DT_VCENTER | 0x0010,
+        );
     }
 
     let line = CreateSolidBrush(COL_LINE);
-    let hl = RECT { left: 0, top: btn_top, right: w, bottom: btn_top + 1 };
+    let hl = RECT {
+        left: 0,
+        top: btn_top,
+        right: w,
+        bottom: btn_top + 1,
+    };
     FillRect(hdc, &hl, line);
-    let vl = RECT { left: w / 2, top: btn_top, right: w / 2 + 1, bottom: h };
+    let vl = RECT {
+        left: w / 2,
+        top: btn_top,
+        right: w / 2 + 1,
+        bottom: h,
+    };
     FillRect(hdc, &vl, line);
     DeleteObject(line as _);
 
     let hover = HOVER.load(Ordering::SeqCst);
     for (id, label) in [(1usize, "拒绝"), (2usize, "接收")] {
-        let (bx, bw) = if id == 1 { (0, w / 2) } else { (w / 2 + 1, w / 2) };
+        let (bx, bw) = if id == 1 {
+            (0, w / 2)
+        } else {
+            (w / 2 + 1, w / 2)
+        };
         if hover == id {
             ui_draw::fill(hdc, bx, btn_top + 1, bx + bw, h, COL_HOVER);
         }
@@ -218,9 +268,20 @@ unsafe fn paint_card(hwnd: HWND) {
         if f_btn != 0 {
             SelectObject(hdc, f_btn as _);
             SetTextColor(hdc, COL_ACCENT);
-            let mut r = RECT { left: bx, top: btn_top + 1, right: bx + bw, bottom: h };
+            let mut r = RECT {
+                left: bx,
+                top: btn_top + 1,
+                right: bx + bw,
+                bottom: h,
+            };
             let u16s: Vec<u16> = label.encode_utf16().collect();
-            DrawTextW(hdc, u16s.as_ptr(), u16s.len() as i32, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            DrawTextW(
+                hdc,
+                u16s.as_ptr(),
+                u16s.len() as i32,
+                &mut r,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            );
         }
     }
 
@@ -307,14 +368,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 static ASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn ask(
-    peer: &str,
-    count: u32,
-    folders: u32,
-    bytes: u64,
-    watch: Option<TcpStream>,
-) -> Answer {
-
+pub fn ask(peer: &str, count: u32, folders: u32, bytes: u64, watch: Option<TcpStream>) -> Answer {
     #[cfg(windows)]
     crate::tray::enable_dpi_awareness();
     if !crate::env::unless_zero("HISHARE_CONFIRM") {
@@ -325,6 +379,12 @@ pub fn ask(
     if crate::config::auto_accept() {
         crate::trace::confirm_show(peer, count, bytes);
         crate::trace::confirm_answer(peer, true, "config.json auto_accept 自动接收");
+        return Answer::plain(true);
+    }
+    let whitelist_key = crate::peers::id_for_host(peer).unwrap_or_else(|| peer.to_string());
+    if crate::peers::whitelist_contains(&whitelist_key) {
+        crate::trace::confirm_show(peer, count, bytes);
+        crate::trace::confirm_answer(peer, true, "已成功接收过的设备自动接收");
         return Answer::plain(true);
     }
     crate::trace::confirm_show(peer, count, bytes);
@@ -355,10 +415,7 @@ pub fn ask(
     });
 
     unsafe {
-
-        let mk = |h: i32, weight: i32| {
-            crate::ui::font::ui(h * dpi / 96, weight)
-        };
+        let mk = |h: i32, weight: i32| crate::ui::font::ui(h * dpi / 96, weight);
         let f_sub = mk(14, WEIGHT_NORMAL);
         let f_main = mk(16, WEIGHT_NORMAL);
         let f_btn = mk(16, WEIGHT_BOLD);
@@ -461,7 +518,6 @@ pub fn ask(
             }
         );
         if !drained.is_empty() {
-
             crate::trace::note(
                 "control",
                 &format!(
@@ -471,7 +527,10 @@ pub fn ask(
             );
         }
         crate::trace::confirm_answer(peer, yes, reason_text(REASON.load(Ordering::SeqCst)));
-        Answer { accepted: yes, drained }
+        Answer {
+            accepted: yes,
+            drained,
+        }
     }
 }
 
@@ -481,7 +540,6 @@ mod tests {
 
     #[test]
     fn timeout_is_30s() {
-
         assert_eq!(super::TIMEOUT_SECS, 30);
     }
 

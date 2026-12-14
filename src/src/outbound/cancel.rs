@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use super::*;
 use crate::channel::Channel;
 use crate::transfer;
 use crate::Error;
-use super::*;
 
 static TOKENS: Mutex<Vec<Weak<AtomicBool>>> = Mutex::new(Vec::new());
 
@@ -147,13 +147,11 @@ pub(super) fn send_sender_cancel(
     key: &[u8; 32],
     sequence: &mut u64,
 ) -> bool {
-
     const TAG: u64 = 2;
     let tag = TAG;
     let payload =
         crate::tlv_encode(tag, b"senderCancel").and_then(|inner| crate::tlv_encode(1, &inner));
-    let pkt = payload
-        .and_then(|p| transfer::seal_encrypted_frame(device_hash, key, &p, *sequence));
+    let pkt = payload.and_then(|p| transfer::seal_encrypted_frame(device_hash, key, &p, *sequence));
     match pkt {
         Ok(pkt) => match channel.transmit(&pkt) {
             Ok(()) => {
@@ -187,7 +185,6 @@ pub(super) fn spawn_control_watch(
         let mut sequence = start_sequence;
         let mut cancel_sent = false;
         while !stop.load(Ordering::Relaxed) {
-
             if !cancel_sent && cancel.load(Ordering::Relaxed) {
                 cancel_sent = true;
                 send_sender_cancel(&mut channel, &device_hash, &key, &mut sequence);
@@ -201,7 +198,9 @@ pub(super) fn spawn_control_watch(
                     break;
                 }
             };
-            let Some(module) = crate::u32_at(&wire_frame, 4) else { continue };
+            let Some(module) = crate::u32_at(&wire_frame, 4) else {
+                continue;
+            };
             if crate::env::present("HISHARE_DEBUG") {
                 let inner = crate::u32_at(&wire_frame, 24).unwrap_or(0);
                 eprintln!(
@@ -211,11 +210,14 @@ pub(super) fn spawn_control_watch(
             }
 
             if module == 0x15 {
-
                 if crate::env::present("HISHARE_DEBUG") {
                     if let Ok(body) = transfer::open_channel_frame(&wire_frame, &key) {
                         let text = String::from_utf8_lossy(&body);
-                        eprintln!("[ctl0x15] len={} body={}", body.len(), &text[..text.len().min(600)]);
+                        eprintln!(
+                            "[ctl0x15] len={} body={}",
+                            body.len(),
+                            &text[..text.len().min(600)]
+                        );
                     }
                 }
                 let inner_mod = crate::u32_at(&wire_frame, 24);
@@ -241,7 +243,9 @@ pub(super) fn spawn_control_watch(
             for (tag, value) in fields {
                 match tag {
                     1 => {
-                        let Ok(cmds) = transfer::tlv_list(&value) else { continue };
+                        let Ok(cmds) = transfer::tlv_list(&value) else {
+                            continue;
+                        };
                         for (cmd_tag, cmd) in cmds {
                             crate::trace::note(
                                 "control",

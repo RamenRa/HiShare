@@ -62,32 +62,59 @@ pub(super) fn deliver(raw: &[u8], overflow: bool, received: u64) -> ClipInfo {
         let reason = format!("文本超过 {} MiB，未写入剪贴板", MAX_BYTES / 1048576);
         crate::trace::note("file#1", &reason);
         crate::report::log(&format!("[剪贴板] {reason}"));
-        return ClipInfo { bytes, chars: 0, ok: false, skipped: false, reason };
+        return ClipInfo {
+            bytes,
+            chars: 0,
+            ok: false,
+            skipped: false,
+            reason,
+        };
     }
 
     let (text, lossy) = decode(raw);
     let chars = text.chars().count();
     if text.trim().is_empty() {
-
         let reason = "内容为空，未改写剪贴板".to_string();
         crate::trace::note("file#1", &reason);
         crate::report::log(&format!("[剪贴板] {reason}"));
 
-        return ClipInfo { bytes, chars, ok: false, skipped: true, reason };
+        return ClipInfo {
+            bytes,
+            chars,
+            ok: false,
+            skipped: true,
+            reason,
+        };
     }
 
     match copy_to_clipboard(&text) {
         Ok(()) => {
-            let note = if lossy { "（编码不是 UTF-8，已按有损方式解码）" } else { "" };
+            let note = if lossy {
+                "（编码不是 UTF-8，已按有损方式解码）"
+            } else {
+                ""
+            };
             crate::trace::note("file#1", &format!("已把 {chars} 个字符写入剪贴板{note}"));
             crate::report::log(&format!("[剪贴板] 已复制 {chars} 个字符{note}"));
-            ClipInfo { bytes, chars, ok: true, skipped: false, reason: String::new() }
+            ClipInfo {
+                bytes,
+                chars,
+                ok: true,
+                skipped: false,
+                reason: String::new(),
+            }
         }
         Err(e) => {
             crate::trace::note("file#1", &format!("写剪贴板失败：{e}"));
             crate::report::log(&format!("[剪贴板] 写入失败：{e}"));
             let reason = format!("剪贴板写入失败：{e}");
-            ClipInfo { bytes, chars, ok: false, skipped: false, reason }
+            ClipInfo {
+                bytes,
+                chars,
+                ok: false,
+                skipped: false,
+                reason,
+            }
         }
     }
 }
@@ -109,7 +136,10 @@ mod tests {
     #[test]
     fn only_the_exact_basename_counts() {
         assert!(is_target("Huawei Share.txt"));
-        assert!(is_target("huawei share.TXT"), "Windows 上文件名不区分大小写");
+        assert!(
+            is_target("huawei share.TXT"),
+            "Windows 上文件名不区分大小写"
+        );
         assert!(is_target("  子目录/Huawei Share.txt  "), "带路径也要认");
         assert!(is_target(r"C:\a\b\Huawei Share.txt"));
 
@@ -124,7 +154,11 @@ mod tests {
     fn decode_handles_bom_and_plain_utf8() {
         assert_eq!(decode("你好".as_bytes()).0, "你好");
         assert!(!decode("你好".as_bytes()).1);
-        assert_eq!(decode(&[0xEF, 0xBB, 0xBF, b'h', b'i']).0, "hi", "UTF-8 BOM 要去掉");
+        assert_eq!(
+            decode(&[0xEF, 0xBB, 0xBF, b'h', b'i']).0,
+            "hi",
+            "UTF-8 BOM 要去掉"
+        );
         assert_eq!(decode(&[0xEF, 0xBB, 0xBF, b'h', b'i']).1, false);
     }
 

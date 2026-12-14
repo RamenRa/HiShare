@@ -173,7 +173,6 @@ mod tests {
 
     #[test]
     fn preview_counts_chars_not_bytes() {
-
         assert_eq!(preview("华为分享测试", 3), "华为分…");
     }
 }

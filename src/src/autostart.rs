@@ -14,7 +14,6 @@ const VALUE_NAME: &str = "HiShare";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
-
     Enabled,
 
     Disabled,
@@ -52,7 +51,11 @@ impl Drop for Key {
 
 fn open_key(write: bool) -> Result<Key, String> {
     let mut handle: HKEY = std::ptr::null_mut();
-    let access = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
+    let access = if write {
+        KEY_READ | KEY_WRITE
+    } else {
+        KEY_READ
+    };
     let code = unsafe {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -209,18 +212,26 @@ mod tests {
     fn command_is_quoted_and_keeps_unicode_path() {
         let p = Path::new(r"D:\软件\HiShare\bin\hishare.exe");
         assert_eq!(command_for(p), "\"D:\\软件\\HiShare\\bin\\hishare.exe\"");
-        assert_eq!(command_for(Path::new(r"C:\Program Files\HiShare\hishare.exe")),
-                   "\"C:\\Program Files\\HiShare\\hishare.exe\"");
+        assert_eq!(
+            command_for(Path::new(r"C:\Program Files\HiShare\hishare.exe")),
+            "\"C:\\Program Files\\HiShare\\hishare.exe\""
+        );
     }
 
     #[test]
     fn extracts_exe_from_run_value() {
-        assert_eq!(exe_path_from_command(r#""D:\软件\HiShare\bin\hishare.exe""#),
-                   r"D:\软件\HiShare\bin\hishare.exe");
-        assert_eq!(exe_path_from_command(r#""C:\Program Files\a.exe" --dest D:\x"#),
-                   r"C:\Program Files\a.exe");
-        assert_eq!(exe_path_from_command(r"C:\HiShare\hishare.exe"),
-                   r"C:\HiShare\hishare.exe");
+        assert_eq!(
+            exe_path_from_command(r#""D:\软件\HiShare\bin\hishare.exe""#),
+            r"D:\软件\HiShare\bin\hishare.exe"
+        );
+        assert_eq!(
+            exe_path_from_command(r#""C:\Program Files\a.exe" --dest D:\x"#),
+            r"C:\Program Files\a.exe"
+        );
+        assert_eq!(
+            exe_path_from_command(r"C:\HiShare\hishare.exe"),
+            r"C:\HiShare\hishare.exe"
+        );
         assert_eq!(exe_path_from_command(""), "");
     }
 

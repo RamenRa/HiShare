@@ -13,6 +13,7 @@ pub mod discovery;
 pub mod env;
 pub mod history;
 pub mod human;
+pub mod localsend;
 pub mod net;
 pub mod outbound;
 pub mod peers;
@@ -20,9 +21,9 @@ pub mod progress;
 pub mod receive;
 pub mod report;
 pub mod store;
-pub mod transmit;
 pub mod trace;
 pub mod transfer;
+pub mod transmit;
 pub mod ui;
 
 #[cfg(windows)]
@@ -77,8 +78,8 @@ pub const GCM_NONCE: usize = 12;
 pub const GCM_TAG: usize = 16;
 
 const META_PREFIX_MASK: [u8; 20] = [
-    0x3b, 0x34, 0x1e, 0x28, 0x35, 0x2a, 0x7a, 0x17, 0x1f, 0x0e,
-    0x1b, 0x05, 0x14, 0x15, 0x1e, 0x1f, 0x05, 0x13, 0x1e, 0x5a,
+    0x3b, 0x34, 0x1e, 0x28, 0x35, 0x2a, 0x7a, 0x17, 0x1f, 0x0e, 0x1b, 0x05, 0x14, 0x15, 0x1e, 0x1f,
+    0x05, 0x13, 0x1e, 0x5a,
 ];
 
 const META_PREFIX_MASK_BYTE: u8 = 0x5a;
@@ -119,14 +120,12 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-
     pub fn title(self) -> &'static str {
         self.title_for(false)
     }
 
     pub fn title_for(self, recv: bool) -> &'static str {
         match (self, recv) {
-
             (ErrorKind::Cancelled, false) => "已取消发送",
             (ErrorKind::Cancelled, true) => "已取消接收",
             (_, false) => "发送失败！",
@@ -143,7 +142,10 @@ impl Error {
             Error::Cancelled(_) => ErrorKind::Cancelled,
             Error::Network(_) | Error::Truncated => ErrorKind::Network,
             Error::Io(_) => ErrorKind::Local,
-            Error::Crypto(_) | Error::Protocol(_) | Error::Format | Error::Range
+            Error::Crypto(_)
+            | Error::Protocol(_)
+            | Error::Format
+            | Error::Range
             | Error::Argument => ErrorKind::Protocol,
         }
     }
@@ -292,9 +294,12 @@ pub fn frame_decode(data: &[u8]) -> Result<(u32, u32, u64, u32, u32)> {
     if data.len() < FRAME_HEADER_SIZE {
         return Err(Error::Truncated);
     }
-    let (Some(magic), Some(module), Some(flags), Some(len)) =
-        (u32_at(data, 0), u32_at(data, 4), u32_at(data, 16), u32_at(data, 20))
-    else {
+    let (Some(magic), Some(module), Some(flags), Some(len)) = (
+        u32_at(data, 0),
+        u32_at(data, 4),
+        u32_at(data, 16),
+        u32_at(data, 20),
+    ) else {
         return Err(Error::Truncated);
     };
     if magic != FRAME_MAGIC_WORD {
@@ -362,11 +367,7 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 fn hex_with_case(data: &[u8], upper: bool) -> String {
-    let table: &[u8; 16] = if upper {
-        HEX_DIGITS
-    } else {
-        HEX_LOWER
-    };
+    let table: &[u8; 16] = if upper { HEX_DIGITS } else { HEX_LOWER };
     let mut s = String::with_capacity(data.len() * 2);
     for &b in data {
         s.push(table[(b >> 4) as usize] as char);
@@ -383,7 +384,13 @@ pub fn hex_lower(data: &[u8]) -> String {
     hex_with_case(data, false)
 }
 
-fn ensure_gcm_sizes(key: &[u8], nonce: &[u8], key_len: usize, nonce_len: usize, key_is_min: bool) -> Result<()> {
+fn ensure_gcm_sizes(
+    key: &[u8],
+    nonce: &[u8],
+    key_len: usize,
+    nonce_len: usize,
+    key_is_min: bool,
+) -> Result<()> {
     let key_ok = if key_is_min {
         key.len() >= key_len
     } else {
@@ -414,7 +421,12 @@ pub fn aesgcm_decrypt(key: &[u8], nonce: &[u8], sealed: &[u8]) -> Result<Vec<u8>
         .map_err(|_| Error::Format)
 }
 
-pub fn aes128gcm_encrypt_aad(key: &[u8], nonce: &[u8], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+pub fn aes128gcm_encrypt_aad(
+    key: &[u8],
+    nonce: &[u8],
+    plain: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>> {
     use aes_gcm::aead::Payload;
     use aes_gcm::Aes128Gcm;
 
@@ -425,7 +437,12 @@ pub fn aes128gcm_encrypt_aad(key: &[u8], nonce: &[u8], plain: &[u8], aad: &[u8])
         .map_err(|_| Error::Crypto("AES-128-GCM 加密失败".into()))
 }
 
-pub fn aes128gcm_decrypt_aad(key: &[u8], nonce: &[u8], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+pub fn aes128gcm_decrypt_aad(
+    key: &[u8],
+    nonce: &[u8],
+    sealed: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>> {
     use aes_gcm::aead::Payload;
     use aes_gcm::Aes128Gcm;
 
@@ -516,7 +533,10 @@ mod tests {
     #[test]
     fn envelope_has_a_hard_ceiling() {
         let huge = vec![0u8; FRAME_MAX_ENVELOPE + 1];
-        assert_eq!(frame_encode_lenient(ENVELOPE_MODULE, 1, 0, &huge), Err(Error::Range));
+        assert_eq!(
+            frame_encode_lenient(ENVELOPE_MODULE, 1, 0, &huge),
+            Err(Error::Range)
+        );
     }
 
     #[test]
@@ -603,7 +623,6 @@ mod tests {
 
     #[test]
     fn kinds_carry_actionable_titles() {
-
         for e in [
             Error::Busy,
             Error::Rejected(String::new()),

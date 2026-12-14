@@ -122,9 +122,7 @@ fn tune_socket(stream: &TcpStream) {
 impl Channel {
     pub fn connect(ip: &str, port: u16, timeout: Duration) -> Result<Self> {
         let addr = format!("{ip}:{port}");
-        let sock: std::net::SocketAddr = addr
-            .parse()
-            .map_err(|_| Error::Argument)?;
+        let sock: std::net::SocketAddr = addr.parse().map_err(|_| Error::Argument)?;
         let stream = TcpStream::connect_timeout(&sock, timeout).map_err(|e| {
             let msg = format!("连不上 {ip}:{port}：{}", friendly_io(&e));
 
@@ -364,7 +362,6 @@ impl Channel {
     }
 
     pub fn fill(&mut self, want: usize, timeout: Duration) -> Result<bool> {
-
         let n = self.fill_pending(want.max(16384).min(65536), timeout)?;
         Ok(n > 0)
     }
@@ -414,7 +411,8 @@ impl Channel {
             if debug_io() {
                 eprintln!(
                     "[rust-io] read_frame 不完整: 收到 {} 期望 {} 头={:02X?}",
-                    data.len(), expected,
+                    data.len(),
+                    expected,
                     &data[..data.len().min(24)]
                 );
             }
@@ -429,10 +427,9 @@ impl Channel {
         let deadline = Instant::now() + timeout;
 
         loop {
-
             if self.pending.len() >= FRAME_HEADER_SIZE {
-                let (_, _, _, _, len) = frame_decode(&self.pending[..FRAME_HEADER_SIZE])
-                    .map_err(|e| {
+                let (_, _, _, _, len) =
+                    frame_decode(&self.pending[..FRAME_HEADER_SIZE]).map_err(|e| {
                         if debug_io() {
                             let n = self.pending.len().min(40);
                             eprintln!("[io] 帧头非法({n}B): {:02X?}", &self.pending[..n]);
@@ -457,7 +454,9 @@ impl Channel {
                 FRAME_HEADER_SIZE - self.pending.len()
             } else {
                 let (_, _, _, _, len) = frame_decode(&self.pending[..FRAME_HEADER_SIZE])?;
-                (FRAME_HEADER_SIZE + len as usize).saturating_sub(self.pending.len()).max(1)
+                (FRAME_HEADER_SIZE + len as usize)
+                    .saturating_sub(self.pending.len())
+                    .max(1)
             };
             if self.fill_pending(want.max(16384).min(65536), remaining)? == 0 {
                 return Ok(None);
@@ -489,7 +488,9 @@ impl Channel {
                 DFILE_HEADER - self.pending.len()
             } else {
                 let size = u16::from_be_bytes([self.pending[6], self.pending[7]]) as usize;
-                (DFILE_HEADER + size).saturating_sub(self.pending.len()).max(1)
+                (DFILE_HEADER + size)
+                    .saturating_sub(self.pending.len())
+                    .max(1)
             };
             if self.fill_pending(want.max(16384).min(65536), remaining)? == 0 {
                 return Ok(None);
@@ -563,7 +564,11 @@ impl Listener {
             .map_err(|e| Error::Io(e.to_string()))?;
 
         crate::trace::listen("tcp", &bound.to_string());
-        Ok(Self { inner, ip: ip.to_string(), port: bound.port() })
+        Ok(Self {
+            inner,
+            ip: ip.to_string(),
+            port: bound.port(),
+        })
     }
 
     pub fn try_accept(&self) -> Option<Channel> {
@@ -584,7 +589,6 @@ impl Listener {
     }
 
     pub fn accept(&self, timeout: Duration) -> Result<Channel> {
-
         struct Restore<'a>(&'a TcpListener);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
@@ -605,10 +609,7 @@ impl Listener {
                         .local_addr()
                         .map(|a| a.to_string())
                         .unwrap_or_else(|_| format!("{}:{}", self.ip, self.port));
-                    crate::trace::note(
-                        "tcp",
-                        &format!("accept {} → 本机 {local}", addr),
-                    );
+                    crate::trace::note("tcp", &format!("accept {} → 本机 {local}", addr));
                     return Channel::from_stream(stream, addr.ip().to_string());
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -642,7 +643,8 @@ mod tests {
         let port = listener.port;
         let writer = std::thread::spawn(move || {
             let mut c = Channel::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
-            c.transmit(&crate::transfer::build_settings_payload(true)).unwrap();
+            c.transmit(&crate::transfer::build_settings_payload(true))
+                .unwrap();
             let pkt = crate::transfer::assemble_dfile_packet(11, 0, 0, 0, b"xyz").unwrap();
             c.transmit(&pkt).unwrap();
             std::thread::sleep(Duration::from_millis(120));
@@ -711,14 +713,18 @@ mod tests {
         let port = listener.port;
         let handle = std::thread::spawn(move || {
             let mut c = Channel::connect("127.0.0.1", port, Duration::from_secs(3)).unwrap();
-            c.transmit(&frame_encode(9, 1, 0, b"first").unwrap()).unwrap();
-            c.transmit(&frame_encode(9, 2, 0, b"second").unwrap()).unwrap();
+            c.transmit(&frame_encode(9, 1, 0, b"first").unwrap())
+                .unwrap();
+            c.transmit(&frame_encode(9, 2, 0, b"second").unwrap())
+                .unwrap();
             std::thread::sleep(Duration::from_millis(200));
         });
         let mut chan = listener.accept(Duration::from_secs(3)).unwrap();
 
         let clone = chan.try_clone_stream().unwrap();
-        clone.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        clone
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let mut taken = vec![0u8; FRAME_HEADER_SIZE + 5];
         (&clone).read_exact(&mut taken).unwrap();
         assert_eq!(&taken[FRAME_HEADER_SIZE..], b"first");
@@ -726,7 +732,11 @@ mod tests {
         chan.put_back(&taken);
 
         let first = chan.read_channel_frame(Duration::from_secs(2)).unwrap();
-        assert_eq!(&first[FRAME_HEADER_SIZE..], b"first", "还回来的字节要排在队首");
+        assert_eq!(
+            &first[FRAME_HEADER_SIZE..],
+            b"first",
+            "还回来的字节要排在队首"
+        );
         let second = chan.read_channel_frame(Duration::from_secs(2)).unwrap();
         assert_eq!(&second[FRAME_HEADER_SIZE..], b"second");
         assert_eq!(

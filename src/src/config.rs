@@ -20,14 +20,16 @@ fn dest_under(downloads: &Path) -> PathBuf {
 #[cfg(windows)]
 fn downloads_dir() -> PathBuf {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Downloads};
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
 
     unsafe {
         let mut raw: *mut u16 = std::ptr::null_mut();
         let hr = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut raw);
         if hr >= 0 && !raw.is_null() {
             let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
-            let path = PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(raw, len)));
+            let path = PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(
+                raw, len,
+            )));
             CoTaskMemFree(raw as *const core::ffi::c_void);
             if !path.as_os_str().is_empty() {
                 return path;
@@ -163,7 +165,6 @@ mod tests {
 
     #[test]
     fn dest_is_huawei_share_under_downloads() {
-
         assert_eq!(
             dest_under(Path::new(r"F:\Downloads")),
             PathBuf::from(r"F:\Downloads\Huawei Share")
@@ -176,7 +177,10 @@ mod tests {
         assert_eq!(path.file_name().and_then(|s| s.to_str()), Some(FOLDER_NAME));
 
         assert!(
-            path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).is_some(),
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .is_some(),
             "{}",
             path.display()
         );
@@ -184,7 +188,6 @@ mod tests {
 
     #[test]
     fn parses_config_with_utf8_bom() {
-
         let text = "\u{feff}{\"dest\":\"F:\\\\Huawei Share\",\"chunk\":65499}";
         assert_eq!(parse_chunk(text), Some(65499));
         assert_eq!(parse_dest(text), Some(PathBuf::from("F:\\Huawei Share")));
@@ -203,7 +206,6 @@ mod tests {
 
     #[test]
     fn parse_auto_accept_reads_boolean_only() {
-
         assert_eq!(parse_auto_accept(r#"{"auto_accept":true}"#), Some(true));
         assert_eq!(parse_auto_accept(r#"{"auto_accept":false}"#), Some(false));
         assert_eq!(

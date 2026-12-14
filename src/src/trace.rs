@@ -17,7 +17,6 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scope {
-
     Skeleton,
 
     Frames,
@@ -137,14 +136,16 @@ fn pid() -> u32 {
 }
 
 pub fn make_session_id() -> String {
-
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let (y, mo, d, h, mi, s) = civil(secs as i64);
     let rnd: u16 = rand::random();
-    format!("{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}-{}-{rnd:04X}", pid())
+    format!(
+        "{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}-{}-{rnd:04X}",
+        pid()
+    )
 }
 
 fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -160,7 +161,14 @@ fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
+    (
+        year,
+        m,
+        d,
+        (rem / 3600) as u32,
+        (rem % 3600 / 60) as u32,
+        (rem % 60) as u32,
+    )
 }
 
 pub fn default_dir() -> PathBuf {
@@ -240,8 +248,7 @@ pub fn init_from_env() {
         .filter(|s| !s.is_empty());
     let local = crate::env::text("HISHARE_TRACE_LOCAL").filter(|s| !s.is_empty());
 
-    let max_bytes = crate::env::num("HISHARE_TRACE_MAX_MB", 512u64)
-        .saturating_mul(1024 * 1024);
+    let max_bytes = crate::env::num("HISHARE_TRACE_MAX_MB", 512u64).saturating_mul(1024 * 1024);
     let cfg = Config {
         path,
         peer,
@@ -311,7 +318,11 @@ fn emit(ev: &str, peer: Option<&str>, mut fields: Map<String, Value>) {
     push(&mut fields, "v", json!(FORMAT_VERSION));
     push(&mut fields, "ev", json!(ev));
     push(&mut fields, "sid", json!(current_sid(&sink.cfg.session_id)));
-    push(&mut fields, "t", json!(sink.t0.elapsed().as_micros() as u64));
+    push(
+        &mut fields,
+        "t",
+        json!(sink.t0.elapsed().as_micros() as u64),
+    );
     push(&mut fields, "wall", json!(now_ms()));
     if let Some(p) = peer {
         push(&mut fields, "peer", json!(p));
@@ -346,10 +357,20 @@ fn hex_text(data: &[u8], limit: usize) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameKind {
+    Babeface {
+        module: u32,
+        seq: u64,
+        flags: u32,
+        len: u32,
+    },
 
-    Babeface { module: u32, seq: u64, flags: u32, len: u32 },
-
-    Dfile { kind: u8, flags: u8, session: u16, transaction: u16, size: u16 },
+    Dfile {
+        kind: u8,
+        flags: u8,
+        session: u16,
+        transaction: u16,
+        size: u16,
+    },
 
     Raw,
 }
@@ -365,7 +386,12 @@ pub fn classify(data: &[u8]) -> FrameKind {
             let flags = u32::from_le_bytes([data[16], data[17], data[18], data[19]]);
             let len = u32::from_le_bytes([data[20], data[21], data[22], data[23]]);
             if 24 + len as usize <= data.len() {
-                return FrameKind::Babeface { module, seq, flags, len };
+                return FrameKind::Babeface {
+                    module,
+                    seq,
+                    flags,
+                    len,
+                };
             }
         }
     }
@@ -460,14 +486,25 @@ pub fn wire_frame(channel: &str, dir: &str, data: &[u8], conn: u64) {
     push(&mut f, "dir", json!(dir));
     push(&mut f, "n", json!(data.len()));
     match classify(data) {
-        FrameKind::Babeface { module, seq, flags, len } => {
+        FrameKind::Babeface {
+            module,
+            seq,
+            flags,
+            len,
+        } => {
             push(&mut f, "proto", json!("babeface"));
             push(&mut f, "module", json!(module));
             push(&mut f, "seq", json!(seq));
             push(&mut f, "flags", json!(flags));
             push(&mut f, "len", json!(len));
         }
-        FrameKind::Dfile { kind, flags, session, transaction, size } => {
+        FrameKind::Dfile {
+            kind,
+            flags,
+            session,
+            transaction,
+            size,
+        } => {
             push(&mut f, "proto", json!("dfile"));
             push(&mut f, "kind", json!(kind));
             push(&mut f, "kind_name", json!(dfile_kind_name(kind)));
@@ -481,7 +518,11 @@ pub fn wire_frame(channel: &str, dir: &str, data: &[u8], conn: u64) {
         }
     }
 
-    let limit = if scope() == Scope::Bytes { data.len() } else { 64 };
+    let limit = if scope() == Scope::Bytes {
+        data.len()
+    } else {
+        64
+    };
     push(&mut f, "hex", json!(hex_text(data, limit)));
     emit("frame", None, f);
     FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -509,8 +550,12 @@ fn charge(channel: &str, len: u64) -> bool {
         return false;
     }
     let over = {
-        let Ok(mut guard) = slot().lock() else { return false };
-        let Some(sink) = guard.as_mut() else { return false };
+        let Ok(mut guard) = slot().lock() else {
+            return false;
+        };
+        let Some(sink) = guard.as_mut() else {
+            return false;
+        };
         if sink.cfg.max_bytes > 0 && sink.captured.saturating_add(len) > sink.cfg.max_bytes {
             sink.captured = sink.cfg.max_bytes;
             true
@@ -565,7 +610,9 @@ pub fn listen(label: &str, addr: &str) {
     let mut f = obj();
     push(&mut f, "ch", json!(label));
     push(&mut f, "addr", json!(addr));
-    let port = addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
+    let port = addr
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
     if let Some(p) = port {
         push(&mut f, "port", json!(p));
     }
@@ -714,14 +761,25 @@ mod tests {
         b.extend_from_slice(b"abc");
         assert_eq!(
             classify(&b),
-            FrameKind::Babeface { module: 8, seq: 7, flags: 1, len: 3 }
+            FrameKind::Babeface {
+                module: 8,
+                seq: 7,
+                flags: 1,
+                len: 3
+            }
         );
 
         let mut d = vec![8u8, 0, 0, 0, 0, 0, 0, 100];
         d.extend(std::iter::repeat(0u8).take(100));
         assert_eq!(
             classify(&d),
-            FrameKind::Dfile { kind: 8, flags: 0, session: 0, transaction: 0, size: 100 }
+            FrameKind::Dfile {
+                kind: 8,
+                flags: 0,
+                session: 0,
+                transaction: 0,
+                size: 100
+            }
         );
 
         assert_eq!(classify(b"hello"), FrameKind::Raw);
@@ -781,11 +839,18 @@ mod tests {
         let all = lines(&path);
         let count = |ev: &str| all.iter().filter(|v| v["ev"] == ev).count();
         assert_eq!(count("discovery.build"), 1);
-        assert_eq!(count("discovery.tx"), 2, "目标单播 + 无目标归属的事件；其它设备的不记");
+        assert_eq!(
+            count("discovery.tx"),
+            2,
+            "目标单播 + 无目标归属的事件；其它设备的不记"
+        );
         assert_eq!(count("discovery.rx.raw"), 1, "只留目标 IP 的 UDP");
         assert_eq!(count("channel.fail"), 1);
         assert_eq!(count("frame.partial"), 1);
-        let tx = all.iter().find(|v| v["ev"] == "discovery.tx" && v["dst"] == "192.168.1.9").unwrap();
+        let tx = all
+            .iter()
+            .find(|v| v["ev"] == "discovery.tx" && v["dst"] == "192.168.1.9")
+            .unwrap();
         assert_eq!(tx["hex"], "756E69", "uni 的 hex");
         let _ = std::fs::remove_file(path);
     }
@@ -819,9 +884,16 @@ mod tests {
         let hex = b["hex"].as_str().unwrap();
         assert_eq!(hex.len(), 256);
         assert!(!hex.ends_with(".."));
-        assert_eq!(classify(&[8, 0, 0, 0, 0, 0, 0, 0]), FrameKind::Dfile {
-            kind: 8, flags: 0, session: 0, transaction: 0, size: 0
-        });
+        assert_eq!(
+            classify(&[8, 0, 0, 0, 0, 0, 0, 0]),
+            FrameKind::Dfile {
+                kind: 8,
+                flags: 0,
+                session: 0,
+                transaction: 0,
+                size: 0
+            }
+        );
         let _ = std::fs::remove_file(path);
     }
 }

@@ -36,7 +36,10 @@ fn temp(tag: &str) -> PathBuf {
 
 fn spawn_receiver(
     dest: PathBuf,
-) -> (u16, thread::JoinHandle<std::result::Result<receive::ReceiveResult, String>>) {
+) -> (
+    u16,
+    thread::JoinHandle<std::result::Result<receive::ReceiveResult, String>>,
+) {
     let listener = Listener::bind("127.0.0.1", 0).expect("bind");
     let port = listener.port;
     let handle = thread::spawn(move || -> std::result::Result<_, String> {
@@ -44,13 +47,9 @@ fn spawn_receiver(
             .accept(Duration::from_secs(15))
             .map_err(|e| format!("accept: {e}"))?;
         let private = transmit::load_or_create_identity(None).map_err(|e| format!("身份: {e}"))?;
-        let mut session = receive::accept_connection(
-            &mut channel,
-            &private,
-            true,
-            Duration::from_secs(30),
-        )
-        .map_err(|e| format!("握手: {e}"))?;
+        let mut session =
+            receive::accept_connection(&mut channel, &private, true, Duration::from_secs(30))
+                .map_err(|e| format!("握手: {e}"))?;
         session.accepted = true;
         receive::run_session(
             &session,
@@ -68,12 +67,16 @@ fn write(path: &Path, len: usize, seed: u8) {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let data: Vec<u8> = (0..len).map(|i| seed.wrapping_add((i % 251) as u8)).collect();
+    let data: Vec<u8> = (0..len)
+        .map(|i| seed.wrapping_add((i % 251) as u8))
+        .collect();
     std::fs::write(path, data).unwrap();
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in rd.filter_map(|e| e.ok()) {
         let p = entry.path();
         if p.is_dir() {
@@ -93,7 +96,9 @@ fn frames_of(path: &Path) -> Vec<(String, String, String, u64)> {
         }
         let field = |name: &str| -> String {
             let key = format!("\"{name}\":");
-            let Some(i) = line.find(&key) else { return String::new() };
+            let Some(i) = line.find(&key) else {
+                return String::new();
+            };
             let rest = &line[i + key.len()..];
             let rest = rest.trim_start();
             if let Some(stripped) = rest.strip_prefix('"') {
@@ -130,19 +135,19 @@ fn three_files_roundtrip_keeps_bytes() {
 
     let (port, receiver) = spawn_receiver(dest.clone());
 
-    let result = outbound::transmit(
-        "127.0.0.1",
-        port,
-        &inputs,
-        "loopback",
-        &|line| eprintln!("[send] {line}"),
-    );
+    let result = outbound::transmit("127.0.0.1", port, &inputs, "loopback", &|line| {
+        eprintln!("[send] {line}")
+    });
     let report = result.unwrap_or_else(|e| panic!("发送失败: {e}"));
 
     let received = receiver.join().expect("接收线程 panic").expect("接收失败");
 
     println!("发送 {} 个文件 / {} 字节", report.files.len(), report.bytes);
-    println!("接收 {} 个文件 / {} 字节", received.saved.len(), received.bytes);
+    println!(
+        "接收 {} 个文件 / {} 字节",
+        received.saved.len(),
+        received.bytes
+    );
 
     for path in &inputs {
         let name = path.file_name().unwrap();
@@ -287,7 +292,11 @@ fn folder_keeps_layout() {
     let received = receiver.join().expect("接收线程 panic").expect("接收失败");
 
     println!("发送 {} 个文件 / {} 字节", report.files.len(), report.bytes);
-    println!("接收 {} 个文件 / {} 字节", received.saved.len(), received.bytes);
+    println!(
+        "接收 {} 个文件 / {} 字节",
+        received.saved.len(),
+        received.bytes
+    );
 
     let root = dest.join("tree");
     let base = if root.exists() { root } else { dest.clone() };
@@ -331,12 +340,21 @@ fn folder_with_empty_dirs_and_zero_byte_files() {
     let received = receiver.join().expect("接收线程 panic").expect("接收失败");
 
     println!("发送 {} 个文件 / {} 字节", report.files.len(), report.bytes);
-    println!("接收 {} 个文件 / {} 字节", received.saved.len(), received.bytes);
+    println!(
+        "接收 {} 个文件 / {} 字节",
+        received.saved.len(),
+        received.bytes
+    );
 
     let base = recv_root(&dest, "tree");
     for rel in ["keep.bin", "zero.txt", "sub/keep2.txt", "sub/zero2.bin"] {
         let got = base.join(rel);
-        assert!(got.is_file(), "缺文件 {}（根 {}）", got.display(), base.display());
+        assert!(
+            got.is_file(),
+            "缺文件 {}（根 {}）",
+            got.display(),
+            base.display()
+        );
         let want = std::fs::read(src.join("tree").join(rel)).unwrap();
         let have = std::fs::read(&got).unwrap();
         assert_eq!(want, have, "{rel} 内容不一致");
@@ -368,13 +386,26 @@ fn folder_with_only_zero_byte_files() {
     let received = receiver.join().expect("接收线程 panic").expect("接收失败");
 
     println!("发送 {} 个文件 / {} 字节", report.files.len(), report.bytes);
-    println!("接收 {} 个文件 / {} 字节", received.saved.len(), received.bytes);
+    println!(
+        "接收 {} 个文件 / {} 字节",
+        received.saved.len(),
+        received.bytes
+    );
 
     let base = recv_root(&dest, "empty");
     for rel in ["zero1.txt", "sub/zero2.txt"] {
         let got = base.join(rel);
-        assert!(got.is_file(), "缺空文件 {}（根 {}）", got.display(), base.display());
-        assert_eq!(std::fs::metadata(&got).unwrap().len(), 0, "{rel} 应为 0 字节");
+        assert!(
+            got.is_file(),
+            "缺空文件 {}（根 {}）",
+            got.display(),
+            base.display()
+        );
+        assert_eq!(
+            std::fs::metadata(&got).unwrap().len(),
+            0,
+            "{rel} 应为 0 字节"
+        );
     }
     assert!(
         !base.join("blank").exists(),

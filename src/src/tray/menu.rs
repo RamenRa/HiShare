@@ -176,7 +176,12 @@ pub(super) unsafe fn build_menu() -> HMENU {
     );
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, ID_OPEN, wide("打开接收文件夹").as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_PICK_DIR, wide("选择接收文件夹…").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        ID_PICK_DIR,
+        wide("选择接收文件夹…").as_ptr(),
+    );
 
     let submenu = CreatePopupMenu();
     if peers.is_empty() {
@@ -350,7 +355,11 @@ pub(super) unsafe fn toggle_autostart(hwnd: HWND) {
         Ok(false) => notify("开机自启动", "已关闭：登录时不再自动启动"),
         Err(e) => {
             log_line(&format!("[自启动] 切换失败：{e}"));
-            message_box(hwnd, &format!("设置开机自启动失败：\n{e}"), MB_OK | MB_ICONWARNING);
+            message_box(
+                hwnd,
+                &format!("设置开机自启动失败：\n{e}"),
+                MB_OK | MB_ICONWARNING,
+            );
         }
     }
 }

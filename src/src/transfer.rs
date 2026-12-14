@@ -25,10 +25,18 @@ pub fn tlv_list(data: &[u8]) -> Result<Vec<(u64, Vec<u8>)>> {
 }
 
 pub fn tlv_get(data: &[u8], tag: u64) -> Result<Option<Vec<u8>>> {
-    Ok(tlv_list(data)?.into_iter().find(|(t, _)| *t == tag).map(|(_, v)| v))
+    Ok(tlv_list(data)?
+        .into_iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, v)| v))
 }
 
-pub fn seal_encrypted_frame(device_hash: &[u8], key: &[u8], body: &[u8], sequence: u64) -> Result<Vec<u8>> {
+pub fn seal_encrypted_frame(
+    device_hash: &[u8],
+    key: &[u8],
+    body: &[u8],
+    sequence: u64,
+) -> Result<Vec<u8>> {
     let envelope = encrypted_envelope(device_hash, key, body)?;
     frame_encode(9, sequence, 0, &envelope)
 }
@@ -50,7 +58,6 @@ pub fn encrypted_envelope(device_hash: &[u8], key: &[u8], body: &[u8]) -> Result
 }
 
 pub fn open_channel_frame(wire_frame: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-
     let (mode, ciphertext) = open_envelope(wire_frame)?;
     if mode != 2 {
         return Err(Error::Format);
@@ -97,7 +104,12 @@ pub fn note_plain(dir: &str, header: (u32, u32, u64, u32, u32), plain: &[u8]) {
     );
 }
 
-pub fn seal_channel_frame(key: &[u8], header: (u32, u32, u64, u32, u32), plain: &[u8], sequence: u64) -> Result<Vec<u8>> {
+pub fn seal_channel_frame(
+    key: &[u8],
+    header: (u32, u32, u64, u32, u32),
+    plain: &[u8],
+    sequence: u64,
+) -> Result<Vec<u8>> {
     note_plain("tx", header, plain);
     let mut nonce = [0u8; 12];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
@@ -138,12 +150,16 @@ pub fn dfile_kind_name(kind: u8) -> &'static str {
     }
 }
 
-pub fn parse_channel_frame(data: &[u8], key: &[u8]) -> Result<((u32, u32, u64, u32, u32), Vec<u8>)> {
+pub fn parse_channel_frame(
+    data: &[u8],
+    key: &[u8],
+) -> Result<((u32, u32, u64, u32, u32), Vec<u8>)> {
     if data.len() < 2 * FRAME_HEADER_SIZE + 28 {
         return Err(Error::Truncated);
     }
     let outer_module = u32::from_le_bytes(data[4..8].try_into().map_err(|_| Error::Truncated)?);
-    let outer_len = u32::from_le_bytes(data[20..24].try_into().map_err(|_| Error::Truncated)?) as usize;
+    let outer_len =
+        u32::from_le_bytes(data[20..24].try_into().map_err(|_| Error::Truncated)?) as usize;
     if outer_module != 21 || outer_len != data.len() - FRAME_HEADER_SIZE {
         return Err(Error::Format);
     }
@@ -184,7 +200,13 @@ pub fn decode_channel_headerless(
     Ok(((0xFFFF_0004, 0, 0, 0, plain.len() as u32), plain))
 }
 
-pub fn assemble_dfile_packet(kind: u8, flags: u8, session: u16, transaction: u16, payload: &[u8]) -> Result<Vec<u8>> {
+pub fn assemble_dfile_packet(
+    kind: u8,
+    flags: u8,
+    session: u16,
+    transaction: u16,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
     if !(1..=31).contains(&kind) || payload.len() > u16::MAX as usize {
         return Err(Error::Argument);
     }
@@ -224,7 +246,6 @@ pub struct SettingsProfile {
 }
 
 impl SettingsProfile {
-
     pub fn sender_baseline(mtu: u16, data_frame_size: u16) -> Self {
         Self {
             encrypt_headers: true,
@@ -292,7 +313,6 @@ impl SettingsProfile {
         payload.extend_from_slice(&self.data_frame_size.to_be_bytes());
         payload.extend_from_slice(&self.caps_check.to_be_bytes());
         match self.exact_tail {
-
             Some((a, b, c)) => {
                 let mut name = [0u8; 65];
                 let nb = self.name.as_bytes();
@@ -368,7 +388,6 @@ pub const OUR_CIPHER_CAPS: u32 = CIPHER_CLEAR | CIPHER_CHACHA | CIPHER_AES;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cipher {
-
     Clear,
     Aes128Gcm,
     ChaCha20Poly1305,
@@ -380,7 +399,6 @@ thread_local! {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PeerKind {
-
     Harmony,
 
     Apple,
@@ -406,7 +424,6 @@ pub fn peer_kind() -> PeerKind {
 
 pub fn choose_cipher(peer_caps: Option<u32>) -> Cipher {
     let Some(caps) = peer_caps else {
-
         return if peer_kind().is_apple() {
             Cipher::ChaCha20Poly1305
         } else {
@@ -416,10 +433,8 @@ pub fn choose_cipher(peer_caps: Option<u32>) -> Cipher {
     let has_aes = caps & CIPHER_AES != 0;
     let has_chacha = caps & CIPHER_CHACHA != 0;
     if !has_aes && has_chacha {
-
         Cipher::ChaCha20Poly1305
     } else if has_aes {
-
         Cipher::Aes128Gcm
     } else if has_chacha {
         Cipher::ChaCha20Poly1305
@@ -501,7 +516,6 @@ fn dfile_stamp_for(kind: PeerKind) -> u64 {
 fn boot_micros() -> u64 {
     #[cfg(windows)]
     {
-
         extern "system" {
             fn QueryPerformanceCounter(v: *mut i64) -> i32;
             fn QueryPerformanceFrequency(v: *mut i64) -> i32;
@@ -510,7 +524,8 @@ fn boot_micros() -> u64 {
         unsafe {
             let mut freq: i64 = 0;
             let mut now: i64 = 0;
-            if QueryPerformanceFrequency(&mut freq) != 0 && freq > 0
+            if QueryPerformanceFrequency(&mut freq) != 0
+                && freq > 0
                 && QueryPerformanceCounter(&mut now) != 0
             {
                 (now as u128 * 1_000_000u128 / freq as u128) as u64
@@ -553,9 +568,12 @@ fn aead_seal(key: &[u8], nonce: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
     match cipher() {
         Cipher::Clear => Ok(plain.to_vec()),
         Cipher::Aes128Gcm => crate::aes128gcm_encrypt_aad(key, nonce, plain, DFILE_AAD),
-        Cipher::ChaCha20Poly1305 => {
-            Ok(crate::chacha::aead_encrypt(&chacha_key(key)?, nonce, DFILE_AAD, plain))
-        }
+        Cipher::ChaCha20Poly1305 => Ok(crate::chacha::aead_encrypt(
+            &chacha_key(key)?,
+            nonce,
+            DFILE_AAD,
+            plain,
+        )),
     }
 }
 
@@ -563,8 +581,10 @@ fn aead_open(key: &[u8], nonce: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
     match cipher() {
         Cipher::Clear => Ok(sealed.to_vec()),
         Cipher::Aes128Gcm => crate::aes128gcm_decrypt_aad(key, nonce, sealed, DFILE_AAD),
-        Cipher::ChaCha20Poly1305 => crate::chacha::aead_decrypt(&chacha_key(key)?, nonce, DFILE_AAD, sealed)
-            .ok_or(Error::Format),
+        Cipher::ChaCha20Poly1305 => {
+            crate::chacha::aead_decrypt(&chacha_key(key)?, nonce, DFILE_AAD, sealed)
+                .ok_or(Error::Format)
+        }
     }
 }
 
@@ -600,7 +620,11 @@ pub fn dfile_seal_control(key: &[u8], packet: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn open_control_block(key: &[u8], header: (u8, u8, u16, u16), payload: &[u8]) -> Result<Vec<u8>> {
+pub fn open_control_block(
+    key: &[u8],
+    header: (u8, u8, u16, u16),
+    payload: &[u8],
+) -> Result<Vec<u8>> {
     if cipher() == Cipher::Clear {
         let inner = parse_dfile_header(payload)?;
         if (inner.0, inner.1, inner.2, inner.3) != header {
@@ -629,8 +653,19 @@ pub const DFRAME_OVERHEAD: usize = 50;
 
 pub const DFILE_MAX_CONTENT: usize = u16::MAX as usize - DFRAME_OVERHEAD;
 
-pub fn build_data_block(key: &[u8], content: &[u8], sequence: u32, flags: u8, file_id: u16, trans: u16) -> Result<Vec<u8>> {
-    if content.is_empty() || content.len() > DFILE_MAX_CONTENT || !matches!(flags, 0 | 1 | 3) || file_id == 0 {
+pub fn build_data_block(
+    key: &[u8],
+    content: &[u8],
+    sequence: u32,
+    flags: u8,
+    file_id: u16,
+    trans: u16,
+) -> Result<Vec<u8>> {
+    if content.is_empty()
+        || content.len() > DFILE_MAX_CONTENT
+        || !matches!(flags, 0 | 1 | 3)
+        || file_id == 0
+    {
         return Err(Error::Argument);
     }
     let mut nonce = [0u8; 12];
@@ -702,7 +737,6 @@ pub fn build_headers(entries: &[(u16, u64, Vec<u8>)], trans: u16) -> Result<Vec<
             in_frame = 0;
         }
         if payload.len() + unit.len() > FRAME_BUDGET {
-
             return Err(Error::Protocol(format!(
                 "文件名过长：{} 字节，单条清单装不进一帧",
                 name.len()
@@ -754,7 +788,8 @@ pub fn try_read_bytes_frame(
             let head = channel.peek(CHANNEL_FRAME_PREFIX)?;
             let magic = u32::from_le_bytes(head[0..4].try_into().map_err(|_| Error::Truncated)?);
             let sequence = u32::from_le_bytes(head[4..8].try_into().map_err(|_| Error::Truncated)?);
-            let size = u32::from_le_bytes(head[12..16].try_into().map_err(|_| Error::Truncated)?) as usize;
+            let size =
+                u32::from_le_bytes(head[12..16].try_into().map_err(|_| Error::Truncated)?) as usize;
             if magic != BYTES_MAGIC || !(13..=MAX_SIZE).contains(&size) {
                 let n = channel.buffered_len().min(32);
                 let dump = channel.peek(n).unwrap_or_default();
@@ -780,8 +815,11 @@ pub fn try_read_bytes_frame(
             CHANNEL_FRAME_PREFIX - channel.buffered_len()
         } else {
             let head = channel.peek(CHANNEL_FRAME_PREFIX)?;
-            let size = u32::from_le_bytes(head[12..16].try_into().map_err(|_| Error::Truncated)?) as usize;
-            (CHANNEL_FRAME_PREFIX + size).saturating_sub(channel.buffered_len()).max(1)
+            let size =
+                u32::from_le_bytes(head[12..16].try_into().map_err(|_| Error::Truncated)?) as usize;
+            (CHANNEL_FRAME_PREFIX + size)
+                .saturating_sub(channel.buffered_len())
+                .max(1)
         };
         if !channel.fill(want.min(65536), remaining)? {
             return Ok(None);
@@ -845,7 +883,6 @@ mod tests {
 
     #[test]
     fn manifest_163_files_split_but_count_is_total() {
-
         let entries: Vec<(u16, u64, Vec<u8>)> = (1..=163u16)
             .map(|i| (i, 1024u64, format!("照片_{i:03}.jpg").into_bytes()))
             .collect();
@@ -874,10 +911,8 @@ mod tests {
 
     #[test]
     fn manifest_chunks_by_bytes_like_ipad() {
-
-        let entries: Vec<(u16, u64, Vec<u8>)> = (1..=512u16)
-            .map(|i| (i, 1u64, vec![b'a'; 40]))
-            .collect();
+        let entries: Vec<(u16, u64, Vec<u8>)> =
+            (1..=512u16).map(|i| (i, 1u64, vec![b'a'; 40])).collect();
         let frames = build_headers(&entries, 1).expect("应按字节切帧，不应报错");
         assert!(frames.len() > 1, "512 条必须拆成多帧");
         for f in &frames {
@@ -891,10 +926,15 @@ mod tests {
 
     #[test]
     fn manifest_too_many_files_is_rejected() {
-
         let n = MAX_MANIFEST_ENTRIES + 1;
         let entries: Vec<(u16, u64, Vec<u8>)> = (0..n)
-            .map(|i| ((i % 60000 + 1) as u16, 4096u64, format!("f{i:04}.bin").into_bytes()))
+            .map(|i| {
+                (
+                    (i % 60000 + 1) as u16,
+                    4096u64,
+                    format!("f{i:04}.bin").into_bytes(),
+                )
+            })
             .collect();
         let err = build_headers(&entries, 1).unwrap_err();
         assert!(matches!(err, Error::Argument), "超过上限应返回 Argument");
@@ -902,7 +942,6 @@ mod tests {
 
     #[test]
     fn dfile_stamp_follows_peer_family() {
-
         let apple = dfile_stamp_for(PeerKind::Apple);
         assert!(
             apple > 0 && apple < 100_000_000_000_000,
@@ -917,7 +956,6 @@ mod tests {
 
     #[test]
     fn cipher_state_is_per_thread() {
-
         set_peer_kind(PeerKind::Apple);
         assert_eq!(
             negotiate_cipher(Some(CIPHER_CLEAR | CIPHER_CHACHA)),
@@ -965,7 +1003,6 @@ mod tests {
 
     #[test]
     fn settings_receiver_profile_is_byte_identical() {
-
         let p = build_settings_payload(true);
         assert_eq!(p.len(), 108);
         assert_eq!(&p[0..8], &[8, 0, 0, 0, 0, 0, 0, 100]);
@@ -981,7 +1018,6 @@ mod tests {
 
     #[test]
     fn settings_data_frame_size_must_match_real_frames() {
-
         let profile = SettingsProfile::phone_exact_with(1472);
         let encoded = profile.encode();
 
@@ -1000,7 +1036,6 @@ mod tests {
 
     #[test]
     fn settings_phone_exact_is_byte_identical_to_device_baseline() {
-
         let expected = "05c000020000000100000000000000400000ffff0000036c756e6b6e6f776e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100010000000a00000007000000";
         let got = SettingsProfile::phone_exact().encode();
         assert_eq!(got.len(), 8 + 103);
@@ -1110,7 +1145,6 @@ mod tests {
 
     #[test]
     fn channel_frame_layout_roundtrip() {
-
         let key = [7u8; 32];
         let plain = br#"{"CODE":3,"P2P_IP":"192.168.1.2","P2P_PORT":1234,"PROTOCOL_TYPE":4}"#;
         let wire_frame = seal_channel_frame(&key, (0xFFFF_0004, 16, 42, 0, 0), plain, 9).unwrap();
@@ -1123,14 +1157,15 @@ mod tests {
 
     #[test]
     fn headerless_frame_decodes() {
-
         use aes_gcm::aead::{Aead, KeyInit};
         use aes_gcm::{Aes256Gcm, Nonce};
         let key = [9u8; 32];
         let plain = br#"{"CODE":3,"P2P_IP":"192.168.1.9","P2P_PORT":20225,"PROTOCOL_TYPE":4}"#;
         let nonce = [3u8; 12];
         let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
-        let ct = cipher.encrypt(Nonce::from_slice(&nonce), plain.as_ref()).unwrap();
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce), plain.as_ref())
+            .unwrap();
 
         let mut payload = nonce.to_vec();
         payload.extend_from_slice(&ct);

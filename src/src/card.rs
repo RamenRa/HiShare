@@ -1,32 +1,37 @@
 #![cfg(windows)]
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
 use std::sync::Mutex;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use crate::layered::Canvas;
+use crate::peers::TransState;
 use crate::ui::draw as ui_draw;
 use crate::ui::text::truncate;
 use crate::ui::theme::{
     ACCENT as COL_ACCENT, ASK as COL_ASK, BG as COL_BG, BORDER as COL_BORDER, BTN_BG as COL_BTN_BG,
     BTN_HOVER_BG as COL_BTN_HOVER_BG, BTN_TEXT as COL_BTN_TEXT, ERROR as COL_ERROR,
     FILE_BODY as COL_FILE_BODY, FILE_LINE as COL_FILE_LINE, HINT as COL_HINT,
-    ICON_BG as COL_ICON_BG, LINE as COL_TRACK, MAIN as COL_MAIN, MEDIA as COL_MEDIA, SUB as COL_SUB,
+    ICON_BG as COL_ICON_BG, LINE as COL_TRACK, MAIN as COL_MAIN, MEDIA as COL_MEDIA,
+    SUB as COL_SUB,
 };
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, EndPaint,
-    ExtCreatePen, FillRect, GetStockObject, InvalidateRect, Polygon, Polyline, SelectObject,
-    SetBkMode, SetTextColor, UpdateWindow, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-    FW_BOLD, FW_NORMAL, HDC, LOGBRUSH, NULL_BRUSH, PAINTSTRUCT, PS_GEOMETRIC, TRANSPARENT
+    ExtCreatePen, FillRect, GetStockObject, InvalidateRect, Polygon, Polyline, ScreenToClient,
+    SelectObject, SetBkMode, SetTextColor, UpdateWindow, DT_CENTER, DT_LEFT, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, HDC, LOGBRUSH, NULL_BRUSH, PAINTSTRUCT,
+    PS_GEOMETRIC, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetDesktopWindow,
-    GetMessageW, KillTimer, PostQuitMessage, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetDesktopWindow, GetMessageW, KillTimer, PostQuitMessage, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const CARD_W: i32 = 344;
@@ -35,6 +40,11 @@ const RING_CX: i32 = 54;
 const RING_CY: i32 = 54;
 const RING_R: i32 = 32;
 const RING_W: i32 = 7;
+
+const DEVID_OFFSET_Y: i32 = 90;
+const DEVID_GAP_Y: i32 = 8;
+const DEVID_CARD_H: i32 = CARD_H;
+const DEVID_CARD_EXTRA_H: i32 = 50;
 
 const BTN_W: i32 = 58;
 const BTN_H: i32 = 24;
@@ -56,6 +66,7 @@ const WM_DESTROY: u32 = 0x0002;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SW_HIDE: i32 = 0;
 const TIMER_ID: usize = 1;
+const PEER_EXPIRY_TIMER_ID: usize = 3;
 
 const ANIM_TIMER: usize = 2;
 
@@ -70,7 +81,6 @@ const RESTORE_HOLD_MS: u32 = 3000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 enum Phase {
-
     Hidden = 0,
 
     Active = 1,
@@ -102,7 +112,6 @@ impl Phase {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum Panel {
-
     Progress = 0,
 
     Drop = 1,
@@ -112,7 +121,6 @@ pub type View = (String, u64, u64, u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum After {
-
     DropPanel,
 
     Hidden,
@@ -120,7 +128,6 @@ enum After {
 
 fn after_done(back: Option<Restore>) -> After {
     match back {
-
         Some(r) if r.pinned => After::DropPanel,
 
         _ => After::Hidden,
@@ -203,11 +210,11 @@ static LAST_PCT: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_SPEED: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 
-static LAST_DOWN_HIT: AtomicU8 = AtomicU8::new(Hit::None as u8);
+static LAST_DOWN_HIT: AtomicU32 = AtomicU32::new(0);
+static LAST_HOVER_HIT: AtomicU32 = AtomicU32::new(u32::MAX);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct EdgeState {
-
     edge: crate::float::Edge,
 
     restore_at: u32,
@@ -274,6 +281,7 @@ static WIN_SIZE: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 
 static TARGET_VIEW: Mutex<Option<crate::peers::TargetView>> = Mutex::new(None);
 static LAST_TARGET_REV: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_PEER_CNT: AtomicU32 = AtomicU32::new(u32::MAX);
 
 fn now_ms() -> u32 {
     crate::clock::now_millis() as u32
@@ -341,8 +349,22 @@ pub fn is_media_name(name: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         ext.as_str(),
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "dng"
-            | "mp4" | "mov" | "mkv" | "avi" | "3gp" | "webm" | "m4v"
+        "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "heic"
+            | "heif"
+            | "dng"
+            | "mp4"
+            | "mov"
+            | "mkv"
+            | "avi"
+            | "3gp"
+            | "webm"
+            | "m4v"
     )
 }
 
@@ -360,6 +382,12 @@ fn phase() -> Phase {
 
 fn panel() -> Panel {
     with_model(|m| m.panel)
+}
+
+/// Returns true when the floating window is showing the Drop panel (device list).
+/// Used by `progress` to skip switching away from the Drop panel during transfers.
+pub fn is_drop_panel() -> bool {
+    panel() == Panel::Drop
 }
 
 fn pct() -> u32 {
@@ -422,7 +450,6 @@ pub fn show_progress(name: &str) {
 
 fn open(name: &str, to: Phase, prep: bool) {
     with_model(|m| {
-
         if !matches!(m.phase, Phase::Active | Phase::Waiting) || m.panel == Panel::Drop {
             m.restore = Some(Restore {
                 panel: m.panel,
@@ -539,6 +566,7 @@ fn arm_timer() {
     }
     unsafe {
         SetTimer(hwnd as HWND, TIMER_ID, 100, None);
+        SetTimer(hwnd as HWND, PEER_EXPIRY_TIMER_ID, 1000, None);
     }
 }
 
@@ -562,7 +590,6 @@ fn ensure_thread() {
 }
 
 unsafe fn run_card() {
-
     crate::tray::enable_dpi_awareness();
     let instance = GetModuleHandleW(std::ptr::null());
     let class: Vec<u16> = "HiShareCard\0".encode_utf16().collect();
@@ -571,7 +598,7 @@ unsafe fn run_card() {
     let dpi = crate::ui::popup::system_dpi();
     DPI.store(dpi as u32, Ordering::SeqCst);
     let cw = CARD_W * dpi / 96;
-    let ch = CARD_H * dpi / 96;
+    let ch = calc_drop_height(crate::peers::all_peers().len(), dpi);
 
     let (x, y, restore_edge) = match crate::float::load_layout() {
         Some(layout) if layout.edge != crate::float::Edge::None => {
@@ -591,7 +618,6 @@ unsafe fn run_card() {
     STARTUP_RESTORE.store(restore_edge != crate::float::Edge::None, Ordering::SeqCst);
 
     let hwnd = CreateWindowExW(
-
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         class.as_ptr(),
         std::ptr::null(),
@@ -628,6 +654,7 @@ unsafe fn run_card() {
         DispatchMessageW(&msg);
     }
     KillTimer(hwnd, TIMER_ID);
+    KillTimer(hwnd, PEER_EXPIRY_TIMER_ID);
     TIMER_ON.store(false, Ordering::SeqCst);
     DestroyWindow(hwnd);
     set_canvas(None);
@@ -680,15 +707,115 @@ fn cancel_rect() -> (i32, i32, i32, i32) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 enum Hit {
-    None = 0,
-    Close = 1,
-    Cancel = 2,
+    None,
+    Close,
+    Cancel,
+    Device(usize),
+    /// 打开文件 button on the card of peer `usize`
+    OpenFile(usize),
+    /// 打开文件夹 button on the card of peer `usize`
+    OpenFolder(usize),
+    /// 好 (dismiss) button on the card of peer `usize`
+    OkBtn(usize),
+}
+
+/// Compact hit encoding shared by LAST_DOWN_HIT:
+/// 0=None, 1=Close, 2=Cancel,
+/// 10 + i*4 + k where k: 0=Device, 1=OpenFile, 2=OpenFolder, 3=OkBtn
+impl Hit {
+    fn encode(&self) -> u32 {
+        match self {
+            Hit::None => 0,
+            Hit::Close => 1,
+            Hit::Cancel => 2,
+            Hit::Device(i) => 10 + (*i as u32) * 4,
+            Hit::OpenFile(i) => 10 + (*i as u32) * 4 + 1,
+            Hit::OpenFolder(i) => 10 + (*i as u32) * 4 + 2,
+            Hit::OkBtn(i) => 10 + (*i as u32) * 4 + 3,
+        }
+    }
+}
+
+fn hit_encode(hit: Hit) -> u32 {
+    hit.encode()
+}
+
+#[allow(dead_code)]
+fn hit_decode(val: u32) -> Hit {
+    match val {
+        0 => Hit::None,
+        1 => Hit::Close,
+        2 => Hit::Cancel,
+        v if v >= 10 => {
+            let i = ((v - 10) / 4) as usize;
+            match (v - 10) % 4 {
+                1 => Hit::OpenFile(i),
+                2 => Hit::OpenFolder(i),
+                3 => Hit::OkBtn(i),
+                _ => Hit::Device(i),
+            }
+        }
+        _ => Hit::None,
+    }
 }
 
 fn inside(r: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
     x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+}
+
+/// Quick-open actions for the three-button area on a device card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardAction {
+    OpenFile,
+    OpenFolder,
+    Dismiss,
+}
+
+fn open_path_wide(path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        );
+    }
+}
+
+/// Execute a three-button action for the peer at `index`.
+fn run_card_action(index: usize, action: CardAction) {
+    let peers = crate::peers::all_peers();
+    if index >= peers.len() {
+        return;
+    }
+    let peer = &peers[index];
+    match action {
+        CardAction::OpenFile => {
+            if let Some(path) = peer.received_paths.first() {
+                open_path_wide(std::path::Path::new(path));
+            }
+        }
+        CardAction::OpenFolder => {
+            if let Some(path) = peer.received_paths.first() {
+                let p = std::path::Path::new(path);
+                let folder = p.parent().unwrap_or(p);
+                open_path_wide(folder);
+            }
+        }
+        CardAction::Dismiss => {
+            crate::peers::clear_received_paths(&peer.host);
+        }
+    }
 }
 
 fn hit_test(x: i32, y: i32) -> Hit {
@@ -698,10 +825,37 @@ fn hit_test(x: i32, y: i32) -> Hit {
             return Hit::None;
         }
         if inside(close_rect(w), x, y) {
-            Hit::Close
-        } else {
-            Hit::None
+            return Hit::Close;
         }
+        let dpi = DPI.load(Ordering::SeqCst).max(96) as i32;
+        let px = |v: i32| v * dpi / 96;
+        let peers = crate::peers::all_peers();
+        let gap = px(DEVID_GAP_Y);
+        let offset_y = px(DEVID_OFFSET_Y);
+        let mut cy = offset_y;
+        for (i, peer) in peers.iter().enumerate() {
+            let has_btns = !peer.received_paths.is_empty();
+            let card_h = px(DEVID_CARD_H + if has_btns { DEVID_CARD_EXTRA_H } else { 0 });
+            let bot = cy + card_h;
+            if y >= cy && y < bot {
+                if has_btns && y >= cy + px(DEVID_CARD_H) {
+                    // Inside the three-button area
+                    let btn_area_top = cy + px(DEVID_CARD_H);
+                    let btn_h = px(DEVID_CARD_EXTRA_H) / 3;
+                    let rel = y - btn_area_top;
+                    if rel < btn_h {
+                        return Hit::OpenFile(i);
+                    } else if rel < btn_h * 2 {
+                        return Hit::OpenFolder(i);
+                    } else {
+                        return Hit::OkBtn(i);
+                    }
+                }
+                return Hit::Device(i);
+            }
+            cy = bot + gap;
+        }
+        Hit::None
     } else {
         if !matches!(phase(), Phase::Active | Phase::Waiting) {
             return Hit::None;
@@ -782,12 +936,10 @@ unsafe fn tuck_tick(hwnd: HWND) {
     let tucked = crate::float::tucked_pos(edge, x, y, w, h, peek);
 
     if !busy && !hold_expanded() && !inside {
-
         if (x, y) == tucked {
             return;
         }
         if panel() == Panel::Drop {
-
             arm_restore_tuck();
             return;
         }
@@ -797,7 +949,6 @@ unsafe fn tuck_tick(hwnd: HWND) {
     if (x, y) != expanded {
         move_to(hwnd, expanded.0, expanded.1);
         if inside {
-
             crate::float::save_layout(expanded.0, expanded.1, edge);
         }
     }
@@ -895,7 +1046,7 @@ unsafe fn resize_for_dpi(hwnd: HWND, dpi: i32, lparam: LPARAM) {
     }
     let suggested = &*(lparam as *const RECT);
     let cw = crate::ui::theme::px(CARD_W, dpi);
-    let ch = crate::ui::theme::px(CARD_H, dpi);
+    let ch = calc_drop_height(crate::peers::all_peers().len(), dpi);
 
     set_canvas(Canvas::new(cw, ch));
     WIN_SIZE[0].store(cw, Ordering::SeqCst);
@@ -975,16 +1126,23 @@ unsafe fn anim_tick(hwnd: HWND) {
         return;
     }
     let t = now_ms().wrapping_sub(ANIM_T0.load(Ordering::SeqCst)) as f32 / ANIM_MS as f32;
-    let (fx, fy) = (ANIM_FROM[0].load(Ordering::SeqCst), ANIM_FROM[1].load(Ordering::SeqCst));
-    let (ux, uy) = (ANIM_FULL[0].load(Ordering::SeqCst), ANIM_FULL[1].load(Ordering::SeqCst));
-    let (rx, ry) = (ANIM_REST[0].load(Ordering::SeqCst), ANIM_REST[1].load(Ordering::SeqCst));
+    let (fx, fy) = (
+        ANIM_FROM[0].load(Ordering::SeqCst),
+        ANIM_FROM[1].load(Ordering::SeqCst),
+    );
+    let (ux, uy) = (
+        ANIM_FULL[0].load(Ordering::SeqCst),
+        ANIM_FULL[1].load(Ordering::SeqCst),
+    );
+    let (rx, ry) = (
+        ANIM_REST[0].load(Ordering::SeqCst),
+        ANIM_REST[1].load(Ordering::SeqCst),
+    );
 
     let (x, y) = if t < ANIM_IN_PART {
-
         let k = (t / ANIM_IN_PART).clamp(0.0, 1.0);
         (lerp(fx, ux, k), lerp(fy, uy, k))
     } else if t < 1.0 {
-
         let u = ((t - ANIM_IN_PART) / (1.0 - ANIM_IN_PART)).clamp(0.0, 1.0);
         let e = ease_out_back(u);
         (lerp(ux, rx, e), lerp(uy, ry, e))
@@ -1023,7 +1181,6 @@ unsafe fn reveal_now(hwnd: HWND) {
         return;
     }
     if parked_edge() == crate::float::Edge::None {
-
         return;
     }
     show_expanded_keeping_edge(hwnd);
@@ -1032,7 +1189,6 @@ unsafe fn reveal_now(hwnd: HWND) {
 }
 
 unsafe fn show_expanded(hwnd: HWND) {
-
     if ANIM_ON.swap(false, Ordering::SeqCst) {
         KillTimer(hwnd, ANIM_TIMER);
     }
@@ -1084,6 +1240,8 @@ static FONTS: [AtomicIsize; 7] = [
     AtomicIsize::new(0),
 ];
 
+static DROP_NAME_FONT: AtomicIsize = AtomicIsize::new(0);
+
 unsafe fn font(idx: usize, height: i32, weight: i32) -> *mut std::ffi::c_void {
     let cached = FONTS[idx].load(Ordering::SeqCst);
     if cached != 0 {
@@ -1130,15 +1288,33 @@ unsafe fn draw_media_icon(hdc: HDC, cx: i32, cy: i32, px: &dyn Fn(i32) -> i32) {
     Ellipse(hdc, scx - sr, scy - sr, scx + sr, scy + sr);
 
     let back = [
-        POINT { x: x0 + px(13), y: y0 + px(17) },
-        POINT { x: x0 + px(20), y: y0 + px(9) },
-        POINT { x: x0 + px(27), y: y0 + px(17) },
+        POINT {
+            x: x0 + px(13),
+            y: y0 + px(17),
+        },
+        POINT {
+            x: x0 + px(20),
+            y: y0 + px(9),
+        },
+        POINT {
+            x: x0 + px(27),
+            y: y0 + px(17),
+        },
     ];
     Polygon(hdc, back.as_ptr(), 3);
     let front = [
-        POINT { x: x0 + px(2), y: y0 + px(25) },
-        POINT { x: x0 + px(11), y: y0 + px(13) },
-        POINT { x: x0 + px(20), y: y0 + px(25) },
+        POINT {
+            x: x0 + px(2),
+            y: y0 + px(25),
+        },
+        POINT {
+            x: x0 + px(11),
+            y: y0 + px(13),
+        },
+        POINT {
+            x: x0 + px(20),
+            y: y0 + px(25),
+        },
     ];
     Polygon(hdc, front.as_ptr(), 3);
 
@@ -1153,12 +1329,27 @@ unsafe fn draw_file_icon(hdc: HDC, cx: i32, cy: i32, px: &dyn Fn(i32) -> i32) {
     let fh = px(35);
     let (fx, fy) = (cx - fw / 2, cy - fh / 2);
 
-    ui_draw::round_fill_stroke(hdc, fx, fy, fx + fw, fy + fh, px(6), COL_FILE_BODY, COL_FILE_LINE);
+    ui_draw::round_fill_stroke(
+        hdc,
+        fx,
+        fy,
+        fx + fw,
+        fy + fh,
+        px(6),
+        COL_FILE_BODY,
+        COL_FILE_LINE,
+    );
 
     let fold = [
-        POINT { x: fx + fw - px(9), y: fy },
+        POINT {
+            x: fx + fw - px(9),
+            y: fy,
+        },
         POINT { x: fx + fw, y: fy },
-        POINT { x: fx + fw, y: fy + px(9) },
+        POINT {
+            x: fx + fw,
+            y: fy + px(9),
+        },
     ];
     let fpen = CreatePen(0, 1, COL_FILE_LINE);
     let old = SelectObject(hdc, fpen as _);
@@ -1177,9 +1368,20 @@ unsafe fn draw_file_icon(hdc: HDC, cx: i32, cy: i32, px: &dyn Fn(i32) -> i32) {
     let old = SelectObject(hdc, f as _);
     SetTextColor(hdc, COL_ASK);
     SetBkMode(hdc, TRANSPARENT as i32);
-    let mut rc = RECT { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r };
+    let mut rc = RECT {
+        left: cx - r,
+        top: cy - r,
+        right: cx + r,
+        bottom: cy + r,
+    };
     let q: Vec<u16> = "?".encode_utf16().collect();
-    DrawTextW(hdc, q.as_ptr(), q.len() as i32, &mut rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    DrawTextW(
+        hdc,
+        q.as_ptr(),
+        q.len() as i32,
+        &mut rc,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+    );
     SelectObject(hdc, old);
 }
 
@@ -1189,8 +1391,14 @@ unsafe fn draw_fail_badge(hdc: HDC, cx: i32, cy: i32, r: i32, px: &dyn Fn(i32) -
     let white_pen = CreatePen(0, px(5), COL_BG);
     let old = SelectObject(hdc, white_pen as _);
     let bar = [
-        POINT { x: cx, y: cy - px(12) },
-        POINT { x: cx, y: cy + px(3) },
+        POINT {
+            x: cx,
+            y: cy - px(12),
+        },
+        POINT {
+            x: cx,
+            y: cy + px(3),
+        },
     ];
     Polyline(hdc, bar.as_ptr(), 2);
     SelectObject(hdc, old);
@@ -1215,7 +1423,12 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
     if hdc.is_null() || vw <= 0 {
         return;
     }
-    let rc = RECT { left: 0, top: 0, right: vw, bottom: vh };
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: vw,
+        bottom: vh,
+    };
     let dpi = DPI.load(Ordering::SeqCst).max(96) as i32;
     let px = |v: i32| v * dpi / 96;
 
@@ -1227,28 +1440,37 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
     let (cx, cy, r, ring) = (px(RING_CX), px(RING_CY), px(RING_R), px(RING_W));
 
     if done {
-
         ui_draw::circle(hdc, cx, cy, r, COL_ACCENT);
 
         let white_pen = CreatePen(0, px(5), COL_BG);
         let old = SelectObject(hdc, white_pen as _);
         let pts = [
-            POINT { x: cx - px(13), y: cy + px(1) },
-            POINT { x: cx - px(3), y: cy + px(11) },
-            POINT { x: cx + px(14), y: cy - px(10) },
+            POINT {
+                x: cx - px(13),
+                y: cy + px(1),
+            },
+            POINT {
+                x: cx - px(3),
+                y: cy + px(11),
+            },
+            POINT {
+                x: cx + px(14),
+                y: cy - px(10),
+            },
         ];
         Polyline(hdc, pts.as_ptr(), 3);
         SelectObject(hdc, old);
         DeleteObject(white_pen as _);
     } else if failed {
-
         draw_fail_badge(hdc, cx, cy, r, &px);
     } else {
-
         let pct = pct().min(10000);
         if pct > 0 {
-
-            let lb = LOGBRUSH { lbStyle: 0, lbColor: COL_ACCENT, lbHatch: 0 };
+            let lb = LOGBRUSH {
+                lbStyle: 0,
+                lbColor: COL_ACCENT,
+                lbHatch: 0,
+            };
             let pen = ExtCreatePen(PS_GEOMETRIC as u32, ring as u32, &lb, 0, std::ptr::null());
             let old = SelectObject(hdc, pen as _);
             let null_brush = GetStockObject(NULL_BRUSH);
@@ -1267,7 +1489,6 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
                 crate::gp::colorref_to_argb(COL_ACCENT),
             );
             if !aa {
-
                 let start = 900i32;
                 let sweep = (pct as i32 * 3600) / 10000;
                 let draw_sweep = if sweep < 24 { 24 } else { sweep };
@@ -1304,9 +1525,20 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
     let f0 = font(0, px(15), FW_BOLD as i32);
     SelectObject(hdc, f0 as _);
     SetTextColor(hdc, COL_MAIN);
-    let mut r0 = RECT { left, top: px(16), right, bottom: px(38) };
+    let mut r0 = RECT {
+        left,
+        top: px(16),
+        right,
+        bottom: px(38),
+    };
     let u0: Vec<u16> = shown.encode_utf16().collect();
-    DrawTextW(hdc, u0.as_ptr(), u0.len() as i32, &mut r0, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    DrawTextW(
+        hdc,
+        u0.as_ptr(),
+        u0.len() as i32,
+        &mut r0,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+    );
 
     let f1 = font(1, px(12), FW_NORMAL as i32);
     SelectObject(hdc, f1 as _);
@@ -1314,7 +1546,6 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
     let sub = if done {
         format!("已完成 · {}", human(total()))
     } else if failed {
-
         "传输失败".to_string()
     } else {
         let waiting = state == Phase::Waiting;
@@ -1333,16 +1564,23 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
                 sp as f64 / 1024.0
             )
         } else {
-            format!(
-                "{} / {}",
-                human(received()),
-                human(total())
-            )
+            format!("{} / {}", human(received()), human(total()))
         }
     };
-    let mut r1 = RECT { left, top: px(40), right, bottom: px(60) };
+    let mut r1 = RECT {
+        left,
+        top: px(40),
+        right,
+        bottom: px(60),
+    };
     let u1: Vec<u16> = sub.encode_utf16().collect();
-    DrawTextW(hdc, u1.as_ptr(), u1.len() as i32, &mut r1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    DrawTextW(
+        hdc,
+        u1.as_ptr(),
+        u1.len() as i32,
+        &mut r1,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+    );
 
     let f2 = font(2, px(22), FW_BOLD as i32);
     SelectObject(hdc, f2 as _);
@@ -1351,16 +1589,26 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
     let pct_text = if done {
         "100%".to_string()
     } else if waiting || failed {
-
         String::new()
     } else {
         format!("{:.0}%", pct() as f64 / 100.0)
     };
 
     if !pct_text.is_empty() {
-        let mut r2 = RECT { left, top: px(62), right, bottom: px(96) };
+        let mut r2 = RECT {
+            left,
+            top: px(62),
+            right,
+            bottom: px(96),
+        };
         let u2: Vec<u16> = pct_text.encode_utf16().collect();
-        DrawTextW(hdc, u2.as_ptr(), u2.len() as i32, &mut r2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        DrawTextW(
+            hdc,
+            u2.as_ptr(),
+            u2.len() as i32,
+            &mut r2,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+        );
     }
 
     if !done && !failed && state != Phase::Hidden {
@@ -1384,7 +1632,12 @@ unsafe fn draw_progress(hdc: HDC, vw: i32, vh: i32, state: Phase) {
         let fb = font(1, px(12), FW_BOLD as i32);
         let old = SelectObject(hdc, fb as _);
         SetTextColor(hdc, COL_BTN_TEXT);
-        let mut rb = RECT { left: bx1, top: by1, right: bx2, bottom: by2 };
+        let mut rb = RECT {
+            left: bx1,
+            top: by1,
+            right: bx2,
+            bottom: by2,
+        };
         let label: Vec<u16> = "取消".encode_utf16().collect();
         DrawTextW(
             hdc,
@@ -1434,8 +1687,31 @@ fn close_rect(w: i32) -> (i32, i32, i32, i32) {
     (w - size - pad, pad, w - pad, pad + size)
 }
 
-unsafe fn start_drag(hwnd: HWND) {
+/// Compute the Drop-panel window height for the given peer count and DPI.
+/// Cards with received files are taller (three-button area).
+fn calc_drop_height(peer_count: usize, dpi: i32) -> i32 {
+    let px = |v: i32| v * dpi / 96;
+    if peer_count == 0 {
+        return px(CARD_H);
+    }
+    let peers = crate::peers::all_peers();
+    let cards_h: i32 = peers
+        .iter()
+        .take(peer_count)
+        .map(|p| {
+            px(DEVID_CARD_H
+                + if p.received_paths.is_empty() {
+                    0
+                } else {
+                    DEVID_CARD_EXTRA_H
+                })
+        })
+        .sum::<i32>()
+        + (peer_count as i32 - 1) * px(DEVID_GAP_Y);
+    px(DEVID_OFFSET_Y) + cards_h + px(12)
+}
 
+unsafe fn start_drag(hwnd: HWND) {
     if ANIM_ON.swap(false, Ordering::SeqCst) {
         KillTimer(hwnd, ANIM_TIMER);
     }
@@ -1460,7 +1736,12 @@ unsafe fn draw_drop(hdc: HDC, vw: i32, vh: i32) {
     let dpi = DPI.load(Ordering::SeqCst).max(96) as i32;
     let px = |v: i32| v * dpi / 96;
 
-    let rc = RECT { left: 0, top: 0, right: vw, bottom: vh };
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: vw,
+        bottom: vh,
+    };
     let bg = CreateSolidBrush(COL_BG);
     FillRect(hdc, &rc, bg);
     DeleteObject(bg as _);
@@ -1477,6 +1758,7 @@ unsafe fn draw_drop(hdc: HDC, vw: i32, vh: i32) {
         px(1),
     );
 
+    // Top icon area (keep original)
     let cxx = px(54);
     let cyy = px(54);
     let r = px(32);
@@ -1485,19 +1767,40 @@ unsafe fn draw_drop(hdc: HDC, vw: i32, vh: i32) {
     let apen = CreatePen(0, px(3).max(1), COL_ACCENT);
     let old = SelectObject(hdc, apen as _);
     let shaft = [
-        POINT { x: cxx, y: cyy - px(13) },
-        POINT { x: cxx, y: cyy + px(4) },
+        POINT {
+            x: cxx,
+            y: cyy - px(13),
+        },
+        POINT {
+            x: cxx,
+            y: cyy + px(4),
+        },
     ];
     Polyline(hdc, shaft.as_ptr(), 2);
     let head = [
-        POINT { x: cxx - px(7), y: cyy - px(3) },
-        POINT { x: cxx, y: cyy + px(4) },
-        POINT { x: cxx + px(7), y: cyy - px(3) },
+        POINT {
+            x: cxx - px(7),
+            y: cyy - px(3),
+        },
+        POINT {
+            x: cxx,
+            y: cyy + px(4),
+        },
+        POINT {
+            x: cxx + px(7),
+            y: cyy - px(3),
+        },
     ];
     Polyline(hdc, head.as_ptr(), 3);
     let tray = [
-        POINT { x: cxx - px(11), y: cyy + px(11) },
-        POINT { x: cxx + px(11), y: cyy + px(11) },
+        POINT {
+            x: cxx - px(11),
+            y: cyy + px(11),
+        },
+        POINT {
+            x: cxx + px(11),
+            y: cyy + px(11),
+        },
     ];
     Polyline(hdc, tray.as_ptr(), 2);
     SelectObject(hdc, old);
@@ -1509,57 +1812,258 @@ unsafe fn draw_drop(hdc: HDC, vw: i32, vh: i32) {
     let f_title = font(4, px(16), FW_BOLD as i32);
     let old = SelectObject(hdc, f_title as _);
     SetTextColor(hdc, COL_MAIN);
-    let mut r1 = RECT { left, top: px(30), right: vw - px(38), bottom: px(58) };
-    let t1: Vec<u16> = "把文件拖进这里".encode_utf16().collect();
-    DrawTextW(hdc, t1.as_ptr(), t1.len() as i32, &mut r1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    let mut r1 = RECT {
+        left,
+        top: px(30),
+        right: vw - px(38),
+        bottom: px(58),
+    };
+    let title = if crate::peers::all_peers().is_empty() {
+        "等待附近设备"
+    } else {
+        "把文件拖进这里"
+    };
+    let t1: Vec<u16> = title.encode_utf16().collect();
+    DrawTextW(
+        hdc,
+        t1.as_ptr(),
+        t1.len() as i32,
+        &mut r1,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+    );
     SelectObject(hdc, old);
 
-    let targets = current_targets();
-    let offline = offline_picks();
-    let sub = match targets.as_slice() {
-
-        [] if offline > 0 => format!("{offline} 台目标离线 · 恢复后自动选中"),
-        [] => "未选发送目标 · 托盘里挑一台".to_string(),
-        [one]
-            if crate::peers::verdict(&one.host) == Some(crate::peers::Verdict::Closed) =>
-        {
-            format!("{} 上次拒收了（可能没开华为分享）", truncate(&one.name, 12))
-        }
-        [one] => format!("发送给 {}", truncate(&one.name, 12)),
-        [first, rest @ ..] if offline > 0 => format!(
-            "同时发送给 {} 等 {} 台（{} 台离线）",
-            truncate(&first.name, 8),
-            rest.len() + 1,
-            offline
-        ),
-        [first, rest @ ..] => format!(
-            "同时发送给 {} 等 {} 台",
-            truncate(&first.name, 8),
-            rest.len() + 1
-        ),
+    let peers = crate::peers::all_peers();
+    let mut cursor = POINT { x: 0, y: 0 };
+    let cursor_valid = GetCursorPos(&mut cursor) != 0;
+    let cursor_x = cursor.x - WIN_POS[0].load(Ordering::SeqCst);
+    let cursor_y = cursor.y - WIN_POS[1].load(Ordering::SeqCst);
+    let sub = if crate::peers::all_peers().is_empty() {
+        "请在同一局域网打开华为分享或 LocalSend"
+    } else {
+        "拖入文件发送 · 右键设备卡片可发送剪贴板"
     };
     let f_sub = font(5, px(12), FW_NORMAL as i32);
     let old = SelectObject(hdc, f_sub as _);
     SetTextColor(hdc, COL_SUB);
-    let mut r2 = RECT { left, top: px(58), right, bottom: px(82) };
+    let mut r2 = RECT {
+        left,
+        top: px(58),
+        right,
+        bottom: px(82),
+    };
     let t2: Vec<u16> = sub.encode_utf16().collect();
-    DrawTextW(hdc, t2.as_ptr(), t2.len() as i32, &mut r2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    DrawTextW(
+        hdc,
+        t2.as_ptr(),
+        t2.len() as i32,
+        &mut r2,
+        DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+    );
     SelectObject(hdc, old);
+
+    // Device cards area (new)
+    let mut card_y = px(DEVID_OFFSET_Y);
+
+    for peer in &peers {
+        let has_btns = !peer.received_paths.is_empty();
+        let cy = card_y;
+        let card_w = vw - px(16);
+        let card_h = px(DEVID_CARD_H + if has_btns { DEVID_CARD_EXTRA_H } else { 0 });
+        let cx = px(8);
+        card_y = cy + card_h + px(DEVID_GAP_Y);
+        let hovered = cursor_valid
+            && cursor_x >= cx
+            && cursor_x < cx + card_w
+            && cursor_y >= cy
+            && cursor_y < cy + card_h;
+
+        // Card background (fill + 1px stroke)
+        ui_draw::round_fill_stroke(
+            hdc,
+            cx,
+            cy,
+            cx + card_w,
+            cy + card_h,
+            px(crate::ui::theme::RADIUS - 2),
+            if hovered {
+                crate::ui::theme::HOVER
+            } else if peer.accepts {
+                COL_BG
+            } else {
+                COL_SUB
+            },
+            if hovered { COL_ACCENT } else { COL_BORDER },
+        );
+
+        // Device icon on a soft circular badge
+        let icon_cx = cx + px(34);
+        let icon_cy = cy + card_h / 2;
+        let icon_size = px(30);
+        let icon_color = if peer.accepts { COL_ACCENT } else { COL_SUB };
+        ui_draw::circle(hdc, icon_cx, icon_cy, px(22), crate::ui::theme::ICON_BG);
+        let kind = peer.kind.to_ascii_lowercase();
+        if kind.contains("computer") || kind == "pc" {
+            ui_draw::computer_icon(hdc, icon_cx, icon_cy, icon_size, icon_color);
+        } else if kind.contains("tablet") {
+            ui_draw::tablet_icon(hdc, icon_cx, icon_cy, icon_size, icon_color);
+        } else {
+            ui_draw::phone_icon(hdc, icon_cx, icon_cy, icon_size, icon_color);
+        }
+
+        // Device name and protocol label
+        let mut f_name = DROP_NAME_FONT.load(Ordering::SeqCst) as *mut std::ffi::c_void;
+        if f_name.is_null() {
+            f_name = crate::ui::font::ui(px(15), FW_BOLD as i32);
+            DROP_NAME_FONT.store(f_name as isize, Ordering::SeqCst);
+        }
+        let old = SelectObject(hdc, f_name as _);
+        let name_color = if crate::peers::online(peer) {
+            COL_MAIN
+        } else {
+            COL_SUB
+        };
+        SetTextColor(hdc, name_color);
+        let base_h = px(DEVID_CARD_H);
+        let mut r_name = RECT {
+            left: cx + px(76),
+            top: cy + px(6),
+            right: cx + card_w - px(36),
+            bottom: cy + px(61),
+        };
+        let protocol = match peer.protocol {
+            crate::peers::PeerProtocol::HuaweiShare => "华为分享",
+            crate::peers::PeerProtocol::LocalSend => "LocalSend",
+        };
+        let name_utf16: Vec<u16> = peer.name.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            name_utf16.as_ptr(),
+            name_utf16.len() as i32,
+            &mut r_name,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | 0x0000_8000,
+        );
+        SelectObject(hdc, old);
+
+        let protocol_font = font(5, px(11), FW_NORMAL as i32);
+        let old_protocol = SelectObject(hdc, protocol_font as _);
+        SetTextColor(hdc, COL_SUB);
+        let mut r_protocol = RECT {
+            left: cx + px(76),
+            top: cy + px(56),
+            right: cx + card_w - px(36),
+            bottom: cy + px(78),
+        };
+        let protocol_utf16: Vec<u16> = protocol.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            protocol_utf16.as_ptr(),
+            protocol_utf16.len() as i32,
+            &mut r_protocol,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+        );
+        SelectObject(hdc, old_protocol);
+
+        // Transmission state indicator (colored dot + error text)
+        // COL_MEDIA=green, COL_ACCENT=blue(BGR), COL_ERROR=red(BGR)
+        let trans_state = &peer.trans_state;
+        let blink_visible = (crate::clock::now_millis() / 500) % 2 == 0;
+        let rejected = peer.protocol == crate::peers::PeerProtocol::HuaweiShare
+            && crate::peers::verdict(&peer.host) == Some(crate::peers::Verdict::Closed);
+        let (dot_color, draw_dot, status_text, status_color) = if !crate::peers::online(peer) {
+            (COL_HINT, true, Some("离线"), COL_SUB)
+        } else if rejected {
+            (COL_ASK, true, Some("已拒绝"), COL_ASK)
+        } else {
+            match &trans_state {
+                TransState::Online => (COL_MEDIA, true, None, COL_SUB),
+                TransState::WaitReceive => (COL_ACCENT, true, Some("等待接收"), COL_ACCENT),
+                TransState::Transferring => (COL_ACCENT, blink_visible, Some("传输中"), COL_ACCENT),
+                TransState::Error => (COL_ERROR, true, Some("发送失败"), COL_ERROR),
+            }
+        };
+        let dot_x = cx + card_w - px(14);
+        let dot_y = cy + base_h / 2;
+        let dot_r = px(6);
+        if draw_dot {
+            ui_draw::circle(hdc, dot_x, dot_y, dot_r, dot_color);
+        }
+
+        if let Some(status) = status_text {
+            let f_err = font(6, px(12), FW_BOLD as i32);
+            let old_err = SelectObject(hdc, f_err as _);
+            SetTextColor(hdc, status_color);
+            let mut r_err = RECT {
+                left: cx + card_w - px(104),
+                top: dot_y - px(12),
+                right: dot_x - px(14),
+                bottom: dot_y + px(12),
+            };
+            let text_utf16: Vec<u16> = status.encode_utf16().collect();
+            DrawTextW(
+                hdc,
+                text_utf16.as_ptr(),
+                text_utf16.len() as i32,
+                &mut r_err,
+                DT_RIGHT | DT_SINGLELINE | DT_VCENTER,
+            );
+            SelectObject(hdc, old_err);
+        }
+
+        // Three-button area: drawn when received_paths is non-empty
+        if has_btns {
+            let btn_area_top = cy + base_h;
+            let btn_h = px(DEVID_CARD_EXTRA_H) / 3;
+            let labels = ["打开文件", "打开文件夹", "好"];
+            let f_btn = font(5, px(12), FW_NORMAL as i32);
+            let old_btn = SelectObject(hdc, f_btn as _);
+            for (bi, label) in labels.iter().enumerate() {
+                let y_top = btn_area_top + bi as i32 * btn_h;
+                let y_bot = y_top + btn_h;
+                // Separator line
+                ui_draw::hline(hdc, cx, cx + card_w, y_top, COL_BORDER);
+                SetTextColor(hdc, COL_ACCENT);
+                let mut r_btn = RECT {
+                    left: cx,
+                    top: y_top + 1,
+                    right: cx + card_w,
+                    bottom: y_bot,
+                };
+                let btn_utf16: Vec<u16> = label.encode_utf16().collect();
+                DrawTextW(
+                    hdc,
+                    btn_utf16.as_ptr(),
+                    btn_utf16.len() as i32,
+                    &mut r_btn,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+                );
+            }
+            SelectObject(hdc, old_btn);
+        }
+    }
 
     let f_close = font(6, px(12), FW_NORMAL as i32);
     let old = SelectObject(hdc, f_close as _);
-    SetTextColor(
-        hdc,
-        if hover_cancel() { COL_MAIN } else { COL_HINT },
-    );
+    SetTextColor(hdc, if hover_cancel() { COL_MAIN } else { COL_HINT });
     let (x1, y1, x2, y2) = close_rect(vw);
-    let mut r4 = RECT { left: x1, top: y1, right: x2, bottom: y2 };
+    let mut r4 = RECT {
+        left: x1,
+        top: y1,
+        right: x2,
+        bottom: y2,
+    };
     let t4: Vec<u16> = "✕".encode_utf16().collect();
-    DrawTextW(hdc, t4.as_ptr(), t4.len() as i32, &mut r4, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    DrawTextW(
+        hdc,
+        t4.as_ptr(),
+        t4.len() as i32,
+        &mut r4,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+    );
     SelectObject(hdc, old);
 }
 
-unsafe fn handle_drop(hdrop: *mut std::ffi::c_void) {
+unsafe fn handle_drop(hdrop: *mut std::ffi::c_void, device_index: Option<usize>) {
     let t_drop = std::time::Instant::now();
     let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
 
@@ -1585,32 +2089,25 @@ unsafe fn handle_drop(hdrop: *mut std::ffi::c_void) {
         return;
     }
 
-    let targets = crate::peers::selected();
-    if targets.is_empty() {
-        let pending = crate::peers::wanted();
-        if pending.is_empty() {
-            crate::tray::alert(
-                "还没选发送目标",
-                "右键托盘图标 →「发送目标」里勾一台或多台。\n\n\
-                 列表里没有设备的话：先在手机上打开「华为分享」并保持亮屏，\
-                 等菜单里出现设备名再勾。",
-            );
+    let targets = if let Some(idx) = device_index {
+        let peers = crate::peers::all_peers();
+        if idx < peers.len() {
+            vec![peers[idx].clone()]
         } else {
-
-            let names = pending
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>()
-                .join("、");
-            crate::tray::alert(
-                "目标设备当前离线",
-                &format!(
-                    "「{names}」现在不可用：已经 15 秒没回发现包，或者对方关了华为分享。\n\n\
-                     在手机上打开「华为分享」并保持亮屏，它会自动回到目标里；\
-                     或者右键托盘 →「发送目标」改选别的设备。"
-                ),
-            );
+            return;
         }
+    } else {
+        // Empty index means send to all online devices
+        crate::peers::all_peers()
+    };
+
+    if targets.is_empty() {
+        crate::tray::alert(
+            "没有在线设备",
+            "当前没有检测到在线设备。\n\n\
+             请在手机上打开「华为分享」并保持亮屏，\
+             等浮窗里出现设备卡片后再拖入文件。",
+        );
         return;
     }
 
@@ -1635,7 +2132,6 @@ unsafe fn handle_drop(hdrop: *mut std::ffi::c_void) {
 
 pub fn toggle_drop() {
     if phase() != Phase::Hidden {
-
         with_model(|m| {
             m.pinned = false;
             m.phase = Phase::Hidden;
@@ -1671,16 +2167,21 @@ pub fn show_drop() {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
-
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             BeginPaint(hwnd, &mut ps);
             EndPaint(hwnd, &ps);
             0
         }
         WM_TIMER => {
-
             if wparam == ANIM_TIMER {
                 anim_tick(hwnd);
+                return 0;
+            }
+
+            if wparam == PEER_EXPIRY_TIMER_ID {
+                if crate::peers::expire_offline() > 0 && panel() == Panel::Drop {
+                    commit(hwnd);
+                }
                 return 0;
             }
 
@@ -1700,6 +2201,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let now = now_ms();
             let view_dirty = with_model(|m| std::mem::replace(&mut m.view_dirty, false));
             let carousel_changed = tick_carousel(now);
+
             let stale = now.wrapping_sub(LAST_REFRESH_MS.load(Ordering::SeqCst)) >= 1000;
             let target_changed =
                 if stale || crate::peers::revision() != LAST_TARGET_REV.load(Ordering::SeqCst) {
@@ -1708,12 +2210,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 } else {
                     false
                 };
+            // Resize window when layout changes (peer count or received-file buttons)
+            let cur_peer_cnt = crate::peers::all_peers().len() as u32;
+            let dpi = DPI.load(Ordering::SeqCst).max(96) as i32;
+            let new_ch = calc_drop_height(cur_peer_cnt as usize, dpi);
+            let prev_ch = WIN_SIZE[1].load(Ordering::SeqCst);
+            if cur_peer_cnt != LAST_PEER_CNT.load(Ordering::SeqCst) || new_ch != prev_ch {
+                LAST_PEER_CNT.store(cur_peer_cnt, Ordering::SeqCst);
+                let cw = WIN_SIZE[0].load(Ordering::SeqCst);
+                WIN_SIZE[1].store(new_ch, Ordering::SeqCst);
+                set_canvas(Canvas::new(cw, new_ch));
+                let wx = WIN_POS[0].load(Ordering::SeqCst);
+                let wy = WIN_POS[1].load(Ordering::SeqCst);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    wx,
+                    wy,
+                    cw,
+                    new_ch,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+
             let mut state = phase();
 
             if matches!(state, Phase::Done | Phase::Failed) {
                 let t = done_at();
                 if t != 0 && now.saturating_sub(t) > RESTORE_HOLD_MS {
-
                     let back = with_model(|m| {
                         m.done_at = 0;
                         m.restore.take()
@@ -1739,11 +2263,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
 
             if state != Phase::Hidden && !VISIBLE.load(Ordering::SeqCst) {
-
                 if STARTUP_RESTORE.swap(false, Ordering::SeqCst) {
                     arm_restore_tuck();
                 } else if parked_edge() != crate::float::Edge::None {
-
                     show_expanded_keeping_edge(hwnd);
                     arm_restore_tuck();
                 } else {
@@ -1763,7 +2285,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 && VISIBLE.load(Ordering::SeqCst)
                 && phase() != Phase::Hidden
             {
-
                 arm_restore_tuck();
             }
 
@@ -1816,7 +2337,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let prev_alpha = LAST_ALPHA.swap(next, Ordering::SeqCst);
 
             if state == Phase::Hidden {
-
                 if VISIBLE.load(Ordering::SeqCst) && FADE_TO.load(Ordering::SeqCst) != 0 {
                     FADE_TO.store(0, Ordering::SeqCst);
                 }
@@ -1846,9 +2366,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return 0;
             }
             let (x, y) = (lo_word(lparam), lo_word(lparam >> 16));
-            let inside = hit_test(x, y) != Hit::None;
+            let hit = hit_test(x, y);
+            let inside = hit != Hit::None;
+            let hover_changed =
+                LAST_HOVER_HIT.swap(hit_encode(hit), Ordering::SeqCst) != hit_encode(hit);
 
-            if set_hover_cancel(inside) != inside {
+            if set_hover_cancel(inside) != inside || (panel() == Panel::Drop && hover_changed) {
                 commit(hwnd);
             }
             0
@@ -1856,10 +2379,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONDOWN => {
             let (x, y) = (lo_word(lparam), lo_word(lparam >> 16));
             let hit = hit_test(x, y);
-            LAST_DOWN_HIT.store(hit as u8, Ordering::SeqCst);
+            LAST_DOWN_HIT.store(hit_encode(hit), Ordering::SeqCst);
             match hit {
                 Hit::Close => hide_idle(),
                 Hit::Cancel => request_cancel(),
+                Hit::Device(_) | Hit::OpenFile(_) | Hit::OpenFolder(_) | Hit::OkBtn(_) => {}
                 Hit::None => {
                     if phase() != Phase::Hidden {
                         start_drag(hwnd);
@@ -1869,35 +2393,74 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_RBUTTONUP => {
-
             if panel() == Panel::Drop && phase() != Phase::Hidden {
-                crate::tray::send_clipboard_now(hwnd);
+                let mut point = POINT { x: 0, y: 0 };
+                let target =
+                    if GetCursorPos(&mut point) != 0 && ScreenToClient(hwnd, &mut point) == 1 {
+                        let index = match hit_test(point.x, point.y) {
+                            Hit::Device(index)
+                            | Hit::OpenFile(index)
+                            | Hit::OpenFolder(index)
+                            | Hit::OkBtn(index) => Some(index),
+                            _ => None,
+                        };
+                        index.and_then(|i| crate::peers::all_peers().get(i).cloned())
+                    } else {
+                        None
+                    };
+                if let Some(peer) = target {
+                    crate::tray::send_clipboard_to(hwnd, peer);
+                } else {
+                    crate::tray::send_clipboard_all_online(hwnd);
+                }
             }
             0
         }
         WM_LBUTTONDBLCLK => {
-
-            if LAST_DOWN_HIT.load(Ordering::SeqCst) == Hit::None as u8 {
+            if LAST_DOWN_HIT.load(Ordering::SeqCst) == 0u32 {
                 crate::tray::open_or_pick_dest(hwnd);
             }
             0
         }
         WM_DROPFILES => {
             if panel() == Panel::Drop {
-                handle_drop(wparam as *mut std::ffi::c_void);
+                // 取光标位置换算成客户区坐标，判断落在哪个设备卡片
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut device_index: Option<usize> = None;
+                if GetCursorPos(&mut pt) != 0 {
+                    let mut local = pt;
+                    if ScreenToClient(hwnd, &mut local) == 1 {
+                        let hit = hit_test(local.x, local.y);
+                        if let Hit::Device(i) = hit {
+                            device_index = Some(i);
+                        }
+                    }
+                }
+                handle_drop(wparam as *mut std::ffi::c_void, device_index);
             }
             0
         }
         WM_LBUTTONUP => {
             if crate::float::is_dragging() {
-
                 finish_drag(hwnd);
                 ReleaseCapture();
+            } else {
+                // Click completed over the same target as button-down
+                let (x, y) = (lo_word(lparam), lo_word(lparam >> 16));
+                let hit = hit_test(x, y);
+                if hit_encode(hit) == LAST_DOWN_HIT.load(Ordering::SeqCst) {
+                    match hit {
+                        Hit::OpenFile(i) => run_card_action(i, CardAction::OpenFile),
+                        Hit::OpenFolder(i) => run_card_action(i, CardAction::OpenFolder),
+                        Hit::OkBtn(i) => run_card_action(i, CardAction::Dismiss),
+                        _ => {}
+                    }
+                }
+                LAST_DOWN_HIT.store(0, Ordering::SeqCst);
             }
             0
         }
         WM_CAPTURECHANGED => {
-
             if crate::float::is_dragging() {
                 finish_drag(hwnd);
             }
@@ -1937,7 +2500,6 @@ mod tests {
 
     #[test]
     fn state_numbers_stay_stable() {
-
         assert_eq!(Phase::Hidden.code(), 0);
         assert_eq!(Phase::Active.code(), 1);
         assert_eq!(Phase::Done.code(), 2);
@@ -1950,20 +2512,29 @@ mod tests {
         park(crate::float::Edge::Right);
         assert_eq!(parked_edge(), crate::float::Edge::Right);
         assert_eq!(unpark(), crate::float::Edge::Right);
-        assert_eq!(parked_edge(), crate::float::Edge::None, "取走后就不再是最外层");
+        assert_eq!(
+            parked_edge(),
+            crate::float::Edge::None,
+            "取走后就不再是最外层"
+        );
         park(crate::float::Edge::None);
     }
 
     #[test]
     fn done_goes_back_to_where_it_came_from() {
-
         assert_eq!(
-            after_done(Some(Restore { panel: Panel::Drop, pinned: true })),
+            after_done(Some(Restore {
+                panel: Panel::Drop,
+                pinned: true
+            })),
             After::DropPanel
         );
 
         assert_eq!(
-            after_done(Some(Restore { panel: Panel::Progress, pinned: false })),
+            after_done(Some(Restore {
+                panel: Panel::Progress,
+                pinned: false
+            })),
             After::Hidden
         );
 

@@ -34,9 +34,10 @@ pub(super) fn run_session_once(
     let key = session.session_key;
     let sess_t0 = Instant::now();
 
-    let target = crate::peers::name_for_host(&session.peer)
-        .unwrap_or_else(|| session.peer.clone());
+    let target = crate::peers::name_for_host(&session.peer).unwrap_or_else(|| session.peer.clone());
     crate::progress::set_target(&target);
+    crate::progress::set_target_host(&session.peer);
+    crate::peers::set_trans_state(&session.peer, crate::peers::TransState::Transferring);
     let task = crate::progress::begin(
         false,
         "接收中",
@@ -44,11 +45,13 @@ pub(super) fn run_session_once(
         session.total_bytes,
     );
     let _task_guard = crate::progress::Guard::new(task);
-    let local_ip = control
-        .local_ip()
-        .unwrap_or_else(|| "0.0.0.0".to_string());
+    let local_ip = control.local_ip().unwrap_or_else(|| "0.0.0.0".to_string());
 
-    let verdict: &[u8] = if session.accepted { b"user_confirm" } else { b"user_reject" };
+    let verdict: &[u8] = if session.accepted {
+        b"user_confirm"
+    } else {
+        b"user_reject"
+    };
     let verdict_frame = transfer::seal_encrypted_frame(
         &session.device_hash,
         &key,
@@ -56,24 +59,28 @@ pub(super) fn run_session_once(
         6,
     )?;
     if session.accepted {
-
         control.transmit(&verdict_frame)?;
         if crate::trace::enabled() {
             crate::trace::note("control", "已回 user_confirm，进入三路轮询");
         }
     } else {
-
         let _ = control.transmit(&verdict_frame);
         if crate::trace::enabled() {
             crate::trace::note("control", "已回 user_reject（发送失败也按拒绝收尾）");
         }
-        return Ok(ReceiveResult { saved: Vec::new(), bytes: 0, clip: None });
+        return Ok(ReceiveResult {
+            saved: Vec::new(),
+            bytes: 0,
+            clip: None,
+        });
     }
 
     std::fs::create_dir_all(destination).map_err(|e| Error::Io(format!("创建目录失败: {e}")))?;
 
     let debug = crate::env::present("HISHARE_DEBUG");
-    if debug { eprintln!("[rust-recv] 已发 user_confirm，进入三路轮询"); }
+    if debug {
+        eprintln!("[rust-recv] 已发 user_confirm，进入三路轮询");
+    }
 
     let mut deadline = Instant::now() + timeout;
     let mut byte_channel: Option<Channel> = None;
@@ -81,7 +88,6 @@ pub(super) fn run_session_once(
 
     let mut file_port: Option<u16> = None;
     #[allow(unused_assignments)]
-
     let mut byte_listener: Option<Listener> = None;
     let mut file_listener: Option<Listener> = None;
     let mut meta_sent = false;
@@ -148,28 +154,23 @@ pub(super) fn run_session_once(
     clear_recv_cancel();
 
     while Instant::now() < deadline {
-
         if recv_cancel_requested() {
             let tag = RECV_CANCEL_TAG;
-            let payload = tlv_encode(tag, b"receiverCancel")
-                .and_then(|inner| tlv_encode(1, &inner));
-            match payload.and_then(|p| {
-                transfer::seal_encrypted_frame(&session.device_hash, &key, &p, 7)
-            }) {
+            let payload =
+                tlv_encode(tag, b"receiverCancel").and_then(|inner| tlv_encode(1, &inner));
+            match payload
+                .and_then(|p| transfer::seal_encrypted_frame(&session.device_hash, &key, &p, 7))
+            {
                 Ok(pkt) => match control.transmit(&pkt) {
                     Ok(()) => crate::trace::note(
                         "control",
                         &format!("已向对端发送 receiverCancel（内层 tag{tag}）"),
                     ),
-                    Err(e) => crate::trace::note(
-                        "control",
-                        &format!("receiverCancel 发送失败：{e}"),
-                    ),
+                    Err(e) => {
+                        crate::trace::note("control", &format!("receiverCancel 发送失败：{e}"))
+                    }
                 },
-                Err(e) => crate::trace::note(
-                    "control",
-                    &format!("receiverCancel 构造失败：{e}"),
-                ),
+                Err(e) => crate::trace::note("control", &format!("receiverCancel 构造失败：{e}")),
             }
             std::thread::sleep(RECV_CANCEL_WAIT);
             return Err(Error::Cancelled("你取消了接收".to_string()));
@@ -178,14 +179,23 @@ pub(super) fn run_session_once(
             last_status = Instant::now();
             eprintln!(
                 "[状态] settings={} preview={} 清单={}({} 个) 已收 {} 字节 已存 {} 个",
-                settings_seen, preview_acked, header_seen, expected_files.len(),
-                total_received, saved.len()
+                settings_seen,
+                preview_acked,
+                header_seen,
+                expected_files.len(),
+                total_received,
+                saved.len()
             );
         }
 
-        if done_acked && !pending_more && !expected_files.is_empty()
-            && done_count - base_done >= expected_files.len() {
-            if debug { eprintln!("[dfile] 全部完成，退出轮询"); }
+        if done_acked
+            && !pending_more
+            && !expected_files.is_empty()
+            && done_count - base_done >= expected_files.len()
+        {
+            if debug {
+                eprintln!("[dfile] 全部完成，退出轮询");
+            }
             break;
         }
         let mut progressed = false;
@@ -258,7 +268,9 @@ pub(super) fn run_session_once(
             if let Some(listener) = byte_listener.as_ref() {
                 if let Some(mut chan) = listener.try_accept() {
                     chan.set_label("byte");
-                    if debug { eprintln!("[byte] 通道已接入 ({})", chan.peer()); }
+                    if debug {
+                        eprintln!("[byte] 通道已接入 ({})", chan.peer());
+                    }
                     byte_channel = Some(chan);
                     byte_listener = None;
                     progressed = true;
@@ -269,7 +281,9 @@ pub(super) fn run_session_once(
             if let Some(listener) = file_listener.as_ref() {
                 if let Some(mut chan) = listener.try_accept() {
                     chan.set_label("file#1");
-                    if debug { eprintln!("[file] 通道已接入 ({})", chan.peer()); }
+                    if debug {
+                        eprintln!("[file] 通道已接入 ({})", chan.peer());
+                    }
                     file_channel = Some(chan);
                     file_listener = None;
                     progressed = true;
@@ -278,7 +292,6 @@ pub(super) fn run_session_once(
         }
 
         if let (Some(chan), Some(fkey)) = (file_channel.as_mut(), file_key) {
-
             macro_rules! finish_tx {
                 ($tr:expr) => {{
                     let tr = $tr;
@@ -327,13 +340,17 @@ pub(super) fn run_session_once(
             let mut drained = 0usize;
             let drain_start = Instant::now();
             while drained < DRAIN_LIMIT && drain_start.elapsed() < DRAIN_BUDGET {
-                let wait = if drained == 0 { POLL } else { Duration::from_millis(1) };
+                let wait = if drained == 0 {
+                    POLL
+                } else {
+                    Duration::from_millis(1)
+                };
                 let wire_frame = match chan.try_read_dfile(wait) {
                     Ok(Some(f)) => f,
                     Ok(None) => {
-
                         if chan.close_reason() == "eof" {
-                            let done_now = !pending_more && !expected_files.is_empty()
+                            let done_now = !pending_more
+                                && !expected_files.is_empty()
                                 && done_count - base_done >= expected_files.len();
                             if !done_now {
                                 let pct = if session.total_bytes == 0 {
@@ -347,9 +364,7 @@ pub(super) fn run_session_once(
                                         "control",
                                         &format!("文件通道 EOF 前读到取消命令：{cmd}"),
                                     );
-                                    return Err(Error::Protocol(
-                                        "对方取消了本次传输".to_string(),
-                                    ));
+                                    return Err(Error::Protocol("对方取消了本次传输".to_string()));
                                 }
                                 return Err(Error::Protocol(format!(
                                     "对方中断了传输（关闭了文件通道），已收 {:.1} MB / {:.1} MB（{:.0}%）",
@@ -362,8 +377,8 @@ pub(super) fn run_session_once(
                         break;
                     }
                     Err(e) => {
-
-                        let done_now = !pending_more && !expected_files.is_empty()
+                        let done_now = !pending_more
+                            && !expected_files.is_empty()
                             && done_count - base_done >= expected_files.len();
                         if done_now {
                             if debug {
@@ -388,9 +403,7 @@ pub(super) fn run_session_once(
                 }
 
                 match kind {
-
                     8 if !settings_seen => {
-
                         log_settings(payload, debug);
 
                         let recv_dfs: u16 = crate::env::num("HISHARE_RECV_DFS", 65485);
@@ -408,22 +421,37 @@ pub(super) fn run_session_once(
                             );
                         }
                         if debug {
-                            eprintln!("[dfile] 已明文回 settings ({} 字节) 头={:02X?}", mine.len(), &mine[..16]);
-                            eprintln!("[dfile] 官方 settings 内容 {} 字节: {:02X?}", payload.len(),
-                                      &payload[..payload.len().min(110)]);
+                            eprintln!(
+                                "[dfile] 已明文回 settings ({} 字节) 头={:02X?}",
+                                mine.len(),
+                                &mine[..16]
+                            );
+                            eprintln!(
+                                "[dfile] 官方 settings 内容 {} 字节: {:02X?}",
+                                payload.len(),
+                                &payload[..payload.len().min(110)]
+                            );
                         }
                     }
 
                     11 => {}
 
                     1 if settings_seen && !header_seen => {
-                        let inner = transfer::open_control_block(&fkey, (kind, flags, sess, trans), &payload)
-                            .map_err(|e| { eprintln!("[dfile] 清单帧解密失败: {e}"); e })?;
+                        let inner = transfer::open_control_block(
+                            &fkey,
+                            (kind, flags, sess, trans),
+                            &payload,
+                        )
+                        .map_err(|e| {
+                            eprintln!("[dfile] 清单帧解密失败: {e}");
+                            e
+                        })?;
                         let data = &inner[8..];
                         if debug {
                             eprintln!(
                                 "[dfile] ===== 官方清单帧 {}, 明文 {} 字节 =====",
-                                payload.len(), data.len()
+                                payload.len(),
+                                data.len()
                             );
                             eprintln!("[dfile] 前 160 字节: {:02X?}", &data[..data.len().min(160)]);
                             let dump = std::env::temp_dir().join("hishare-header.bin");
@@ -457,7 +485,10 @@ pub(super) fn run_session_once(
                             ack_manifest(chan, &fkey, trans, &expected_files, &empty_files)?;
 
                             if debug {
-                                eprintln!("[dfile] 已回清单 ACK（{} 个文件）", expected_files.len());
+                                eprintln!(
+                                    "[dfile] 已回清单 ACK（{} 个文件）",
+                                    expected_files.len()
+                                );
                             }
 
                             if expected_files.is_empty() && !empty_files.is_empty() {
@@ -483,14 +514,25 @@ pub(super) fn run_session_once(
                             );
                         }
                         if crate::trace::enabled() {
-                            crate::trace::note("file#1", &format!("清单已确认 {}", format_manifest_list(&expected_files)));
+                            crate::trace::note(
+                                "file#1",
+                                &format!("清单已确认 {}", format_manifest_list(&expected_files)),
+                            );
                         }
                     }
 
                     1 if header_seen => {
-                        let inner = transfer::open_control_block(&fkey, (kind, flags, sess, trans), &payload)
-                            .map_err(|e| { eprintln!("[dfile] 清单续帧解密失败: {e}"); e })?;
-                        let added = merge_manifest(&mut expected_files, &mut empty_files, &inner[8..]);
+                        let inner = transfer::open_control_block(
+                            &fkey,
+                            (kind, flags, sess, trans),
+                            &payload,
+                        )
+                        .map_err(|e| {
+                            eprintln!("[dfile] 清单续帧解密失败: {e}");
+                            e
+                        })?;
+                        let added =
+                            merge_manifest(&mut expected_files, &mut empty_files, &inner[8..]);
 
                         let got = expected_files.len() + empty_files.len();
                         if manifest_count == 0 || got >= manifest_count {
@@ -541,7 +583,6 @@ pub(super) fn run_session_once(
                                 e
                             })?;
                         if active != Some(fid) {
-
                             if let Some(old) = active_file.as_ref() {
                                 crate::trace::note(
                                     "file#1",
@@ -600,7 +641,6 @@ pub(super) fn run_session_once(
                         let written = active_file.as_ref().map(|f| f.written).unwrap_or(0);
                         let complete = current_declared > 0 && written >= current_declared;
                         if flags == 3 || complete {
-
                             let finished_id = active.unwrap_or(1);
 
                             if flags == 3 && current_declared > 0 && written < current_declared {
@@ -669,8 +709,7 @@ pub(super) fn run_session_once(
                             }
                             done_ids.push(finished_id);
 
-                            let all_done =
-                                done_count - base_done >= expected_files.len().max(1);
+                            let all_done = done_count - base_done >= expected_files.len().max(1);
                             if all_done {
                                 materialize_empty_files(
                                     destination,
@@ -695,10 +734,20 @@ pub(super) fn run_session_once(
                         )))
                     }
                     7 if done_sent => {
-                        let inner = transfer::open_control_block(&fkey, (kind, flags, sess, trans), &payload)
-                            .map_err(|e| { eprintln!("[dfile] DONE ACK 解密失败: {e}"); e })?;
+                        let inner = transfer::open_control_block(
+                            &fkey,
+                            (kind, flags, sess, trans),
+                            &payload,
+                        )
+                        .map_err(|e| {
+                            eprintln!("[dfile] DONE ACK 解密失败: {e}");
+                            e
+                        })?;
                         if debug {
-                            eprintln!("[dfile] DONE ACK，明文 {} 字节", inner.len().saturating_sub(8));
+                            eprintln!(
+                                "[dfile] DONE ACK，明文 {} 字节",
+                                inner.len().saturating_sub(8)
+                            );
                         }
                         done_acked = true;
                         ov::finish();
@@ -724,7 +773,6 @@ pub(super) fn run_session_once(
         let mut byte_broken = false;
 
         if let Some(chan) = byte_channel.as_mut() {
-
             if preview_acked {
                 if let Some(bk) = byte_key {
                     if eco_byte_last.elapsed() >= Duration::from_millis(1000) {
@@ -746,16 +794,27 @@ pub(super) fn run_session_once(
                 if let Some(raw) = chan.try_read_frame(POLL)? {
                     progressed = true;
                     let wrapped = frame_encode(21, 0, 0, &raw)?;
-                    let (header, plain) = transfer::parse_channel_frame(&wrapped, &key)
-                        .map_err(|e| { eprintln!("[byte] 握手帧解码失败: {e}"); e })?;
+                    let (header, plain) =
+                        transfer::parse_channel_frame(&wrapped, &key).map_err(|e| {
+                            eprintln!("[byte] 握手帧解码失败: {e}");
+                            e
+                        })?;
                     let value: serde_json::Value =
                         serde_json::from_slice(plain.strip_suffix(&[0]).unwrap_or(&plain))
-                            .map_err(|_| { eprintln!("[byte] 握手 JSON 解析失败: {:?}", String::from_utf8_lossy(&plain[..plain.len().min(120)])); Error::Format })?;
+                            .map_err(|_| {
+                                eprintln!(
+                                    "[byte] 握手 JSON 解析失败: {:?}",
+                                    String::from_utf8_lossy(&plain[..plain.len().min(120)])
+                                );
+                                Error::Format
+                            })?;
                     if value["CODE"] != 1 || value["BUS_NAME"] != "IShareReceiverBytesSession" {
                         return Err(Error::Protocol("不支持的 byte 通道请求".into()));
                     }
                     byte_key = Some(decode_session_key(&value)?);
-                    if debug { eprintln!("[byte] 握手完成，byte 会话密钥已就绪"); }
+                    if debug {
+                        eprintln!("[byte] 握手完成，byte 会话密钥已就绪");
+                    }
 
                     let node = crate::hex_lower(&crate::sha256(&session.device_hash));
                     let pkg = crate::auth::PKG_NAME;
@@ -770,87 +829,96 @@ pub(super) fn run_session_once(
                     )?;
                     let inner = &wire_frame[FRAME_HEADER_SIZE..];
                     if debug {
-                        eprintln!("[byte] 回 ACK {} 字节, 内层头={:02X?}", inner.len(), &inner[..24.min(inner.len())]);
+                        eprintln!(
+                            "[byte] 回 ACK {} 字节, 内层头={:02X?}",
+                            inner.len(),
+                            &inner[..24.min(inner.len())]
+                        );
                     }
                     chan.transmit(inner)?;
                 }
             } else if let Some(bkey) = byte_key {
                 match transfer::try_read_bytes_frame(chan, &bkey, POLL) {
                     Ok(Some((_seq, plain))) => {
-                    progressed = true;
-                    byte_errors = 0;
+                        progressed = true;
+                        byte_errors = 0;
 
-                    if debug {
-                        eprintln!("[byte-rx] len={} hex={:02X?}", plain.len(), plain);
-                    }
+                        if debug {
+                            eprintln!("[byte-rx] len={} hex={:02X?}", plain.len(), plain);
+                        }
 
-                    let mut handled_as_list = false;
-                    if let Ok(raw) = crate::frame_encode_lenient(9, 0, 0, &plain) {
-                        match transfer::open_channel_frame(&raw, &key) {
-                            Ok(b) => {
-                                if debug {
-                                    eprintln!("[预览] ===== 官方预览帧 {} 字节 =====", b.len());
-                                    dump_tlvs("[预览] ", &b, 0);
+                        let mut handled_as_list = false;
+                        if let Ok(raw) = crate::frame_encode_lenient(9, 0, 0, &plain) {
+                            match transfer::open_channel_frame(&raw, &key) {
+                                Ok(b) => {
+                                    if debug {
+                                        eprintln!("[预览] ===== 官方预览帧 {} 字节 =====", b.len());
+                                        dump_tlvs("[预览] ", &b, 0);
 
-                                    let dump = std::env::temp_dir().join("hishare-preview.bin");
-                                    if std::fs::write(&dump, &b).is_ok() {
-                                        eprintln!("[预览] 已落盘 {}", dump.display());
-                                    }
-                                }
-                                if is_name_list_frame(&b) {
-                                    handled_as_list = true;
-                                    preview_acked = true;
-                                    match transfer::seal_encrypted_frame(
-                                        &session.device_hash,
-                                        &key,
-                                        &tlv_encode(1, &tlv_encode(8, b"previewOK")?)?,
-                                        0,
-                                    ) {
-                                        Ok(f) => {
-                                            let _ = control.transmit(&f);
-                                            crate::trace::note(
-                                                "control",
-                                                &format!("名单帧 -> previewOK（{} 字节名单）", b.len()),
-                                            );
+                                        let dump = std::env::temp_dir().join("hishare-preview.bin");
+                                        if std::fs::write(&dump, &b).is_ok() {
+                                            eprintln!("[预览] 已落盘 {}", dump.display());
                                         }
-                                        Err(e) => crate::trace::note(
-                                            "control",
-                                            &format!("名单帧回 previewOK 失败：{e}"),
-                                        ),
                                     }
-                                } else if debug && b.len() > 1000 {
-
-                                    eprintln!("[预览] {} 字节，判定为非名单帧", b.len());
+                                    if is_name_list_frame(&b) {
+                                        handled_as_list = true;
+                                        preview_acked = true;
+                                        match transfer::seal_encrypted_frame(
+                                            &session.device_hash,
+                                            &key,
+                                            &tlv_encode(1, &tlv_encode(8, b"previewOK")?)?,
+                                            0,
+                                        ) {
+                                            Ok(f) => {
+                                                let _ = control.transmit(&f);
+                                                crate::trace::note(
+                                                    "control",
+                                                    &format!(
+                                                        "名单帧 -> previewOK（{} 字节名单）",
+                                                        b.len()
+                                                    ),
+                                                );
+                                            }
+                                            Err(e) => crate::trace::note(
+                                                "control",
+                                                &format!("名单帧回 previewOK 失败：{e}"),
+                                            ),
+                                        }
+                                    } else if debug && b.len() > 1000 {
+                                        eprintln!("[预览] {} 字节，判定为非名单帧", b.len());
+                                    }
+                                }
+                                Err(e) => {
+                                    if debug {
+                                        eprintln!("[预览] 解密失败（应答不受影响）: {e}");
+                                    }
                                 }
                             }
-                            Err(e) => {
-                                if debug { eprintln!("[预览] 解密失败（应答不受影响）: {e}"); }
+                        }
+
+                        if !handled_as_list && !preview_acked {
+                            let reply = transfer::seal_encrypted_frame(
+                                &session.device_hash,
+                                &key,
+                                &tlv_encode(1, &tlv_encode(8, b"previewOK")?)?,
+                                0,
+                            )?;
+                            chan.transmit(&transfer::bytes_frame(
+                                &bkey,
+                                &reply[FRAME_HEADER_SIZE..],
+                                0,
+                            )?)?;
+                            preview_acked = true;
+                            if crate::trace::enabled() {
+                                crate::trace::note("byte", "已回 previewOK");
+                            }
+                            if debug {
+                                eprintln!("[byte] 已回 previewOK");
                             }
                         }
-                    }
-
-                    if !handled_as_list && !preview_acked {
-                        let reply = transfer::seal_encrypted_frame(
-                            &session.device_hash,
-                            &key,
-                            &tlv_encode(1, &tlv_encode(8, b"previewOK")?)?,
-                            0,
-                        )?;
-                        chan.transmit(&transfer::bytes_frame(
-                            &bkey,
-                            &reply[FRAME_HEADER_SIZE..],
-                            0,
-                        )?)?;
-                        preview_acked = true;
-                        if crate::trace::enabled() {
-                            crate::trace::note("byte", "已回 previewOK");
-                        }
-                        if debug { eprintln!("[byte] 已回 previewOK"); }
-                    }
                     }
                     Ok(None) => {}
                     Err(e) => {
-
                         byte_errors += 1;
                         if byte_errors <= 3 {
                             if debug {
@@ -869,26 +937,34 @@ pub(super) fn run_session_once(
             }
         }
         if byte_broken {
-            crate::trace::note("byte", "byte 通道连续 8 次解码失败，已关闭（数据面不受影响）");
+            crate::trace::note(
+                "byte",
+                "byte 通道连续 8 次解码失败，已关闭（数据面不受影响）",
+            );
             byte_channel = None;
             byte_key = None;
             byte_errors = 0;
         }
 
-        if done_acked && !pending_more && !expected_files.is_empty()
-            && done_count - base_done >= expected_files.len() {
-            if debug { eprintln!("[dfile] 已收齐并 ACK，跳过主通道尾部"); }
+        if done_acked
+            && !pending_more
+            && !expected_files.is_empty()
+            && done_count - base_done >= expected_files.len()
+        {
+            if debug {
+                eprintln!("[dfile] 已收齐并 ACK，跳过主通道尾部");
+            }
             break;
         }
 
         let ctl_frame = match control.try_read_frame(POLL) {
             Ok(f) => f,
             Err(e) => {
-
-                let done_now =
-                    !expected_files.is_empty() && done_count >= expected_files.len();
+                let done_now = !expected_files.is_empty() && done_count >= expected_files.len();
                 if done_now {
-                    if debug { eprintln!("[ctl] 传输已完成，对端关闭连接（{e}），按成功处理"); }
+                    if debug {
+                        eprintln!("[ctl] 传输已完成，对端关闭连接（{e}），按成功处理");
+                    }
                     None
                 } else {
                     return Err(e);
@@ -897,7 +973,8 @@ pub(super) fn run_session_once(
         };
 
         if ctl_frame.is_none() && control.close_reason() == "eof" {
-            let done_now = !pending_more && !expected_files.is_empty()
+            let done_now = !pending_more
+                && !expected_files.is_empty()
                 && done_count - base_done >= expected_files.len();
             if !done_now {
                 let pct = if session.total_bytes == 0 {
@@ -932,12 +1009,13 @@ pub(super) fn run_session_once(
         }
 
         if let Some(wire_frame) = ctl_frame {
-
             let module = crate::u32_at(&wire_frame, 4).ok_or(Error::Truncated)?;
 
             if module == 9 {
-                let body = transfer::open_channel_frame(&wire_frame, &key)
-                    .map_err(|e| { eprintln!("[ctrl] 控制帧解密失败: {e} (len={})", wire_frame.len()); e })?;
+                let body = transfer::open_channel_frame(&wire_frame, &key).map_err(|e| {
+                    eprintln!("[ctrl] 控制帧解密失败: {e} (len={})", wire_frame.len());
+                    e
+                })?;
 
                 if debug {
                     if let Ok(list) = tlv_list(&body) {
@@ -1027,7 +1105,6 @@ pub(super) fn run_session_once(
                             }
                         }
                     } else if tag == 1 {
-
                         if let Ok(cmds) = transfer::tlv_list(&value) {
                             for (cmd_tag, field) in cmds {
                                 if crate::trace::enabled() {
@@ -1042,7 +1119,8 @@ pub(super) fn run_session_once(
                                 }
 
                                 if field == b"senderCancel" {
-                                    if let (Some(bc), Some(bk)) = (byte_channel.as_mut(), byte_key) {
+                                    if let (Some(bc), Some(bk)) = (byte_channel.as_mut(), byte_key)
+                                    {
                                         let ack = tlv_encode(3, b"senderCancelACK")
                                             .and_then(|inner| tlv_encode(1, &inner))
                                             .and_then(|p| {
@@ -1088,9 +1166,7 @@ pub(super) fn run_session_once(
                                     || field == b"user_reject"
                                 {
                                     let _ = &field;
-                                    return Err(Error::Protocol(
-                                        "对方取消了本次传输".to_string(),
-                                    ));
+                                    return Err(Error::Protocol("对方取消了本次传输".to_string()));
                                 }
                             }
                         }
@@ -1102,7 +1178,6 @@ pub(super) fn run_session_once(
             let (header, plain) = match transfer::parse_channel_frame(&wire_frame, &key) {
                 Ok(v) => v,
                 Err(e) => {
-
                     if wire_frame.len() == crate::FRAME_HEADER_SIZE {
                         crate::trace::note("control", "收到空通道帧（len=0，按确认忽略）");
                         continue;
@@ -1137,7 +1212,6 @@ pub(super) fn run_session_once(
 
             if header.0 == PEER_META_FRAME {
                 if debug {
-
                     let info = String::from_utf8_lossy(plain.strip_suffix(&[0]).unwrap_or(&plain));
                     eprintln!("[meta] 手机 META_INFO {} 字节: {info}", plain.len());
                 }
@@ -1159,7 +1233,6 @@ pub(super) fn run_session_once(
                 }
                 match my_meta_seq {
                     Some(seq) => {
-
                         if peer_repeated {
                             control.transmit(&transfer::seal_channel_frame(
                                 &key,
@@ -1195,40 +1268,51 @@ pub(super) fn run_session_once(
                 continue;
             }
 
-            let text = String::from_utf8_lossy(plain.strip_suffix(&[0]).unwrap_or(&plain)).to_string();
+            let text =
+                String::from_utf8_lossy(plain.strip_suffix(&[0]).unwrap_or(&plain)).to_string();
             if debug {
-                eprintln!("[chan] hdr=({:#X},{},{},{},{}) plain={:?}",
-                          header.0, header.1, header.2, header.3, header.4,
-                          &text[..text.len().min(160)]);
+                eprintln!(
+                    "[chan] hdr=({:#X},{},{},{},{}) plain={:?}",
+                    header.0,
+                    header.1,
+                    header.2,
+                    header.3,
+                    header.4,
+                    &text[..text.len().min(160)]
+                );
             }
 
-            let value: serde_json::Value = match serde_json::from_slice(
-                plain.strip_suffix(&[0]).unwrap_or(&plain),
-            ) {
-                Ok(v) => v,
-                Err(_) => {
-                    use std::fmt::Write;
-                    let brief: String = take_chars(&text, 160);
-                    let mut hex = String::with_capacity(96 * 2);
-                    for b in plain.iter().take(96) {
-                        let _ = write!(hex, "{b:02X}");
+            let value: serde_json::Value =
+                match serde_json::from_slice(plain.strip_suffix(&[0]).unwrap_or(&plain)) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        use std::fmt::Write;
+                        let brief: String = take_chars(&text, 160);
+                        let mut hex = String::with_capacity(96 * 2);
+                        for b in plain.iter().take(96) {
+                            let _ = write!(hex, "{b:02X}");
+                        }
+                        crate::trace::note(
+                            "control",
+                            &format!(
+                                "非 JSON 通道帧 hdr=({:#X},{},{},{},{}) n={} text={:?} hex={}",
+                                header.0,
+                                header.1,
+                                header.2,
+                                header.3,
+                                header.4,
+                                plain.len(),
+                                brief,
+                                hex
+                            ),
+                        );
+                        if brief.to_ascii_uppercase().contains("CANCEL") || brief.contains("取消")
+                        {
+                            return Err(Error::Protocol("对方取消了本次传输".to_string()));
+                        }
+                        continue;
                     }
-                    crate::trace::note(
-                        "control",
-                        &format!(
-                            "非 JSON 通道帧 hdr=({:#X},{},{},{},{}) n={} text={:?} hex={}",
-                            header.0, header.1, header.2, header.3, header.4,
-                            plain.len(), brief, hex
-                        ),
-                    );
-                    if brief.to_ascii_uppercase().contains("CANCEL") || brief.contains("取消") {
-                        return Err(Error::Protocol(
-                            "对方取消了本次传输".to_string(),
-                        ));
-                    }
-                    continue;
-                }
-            };
+                };
 
             if header.0 == CHANNEL_BYTES && header.1 == 16 && header.3 == 0 {
                 if value["CODE"] != 3 {
@@ -1257,20 +1341,29 @@ pub(super) fn run_session_once(
                     "control",
                     &format!(
                         "file 通道请求 hdr=({:#X},{},{},{},{}) n={} json={}",
-                        header.0, header.1, header.2, header.3, header.4,
-                        plain.len(), brief
+                        header.0,
+                        header.1,
+                        header.2,
+                        header.3,
+                        header.4,
+                        plain.len(),
+                        brief
                     ),
                 );
 
                 if file_channel.is_some() || file_listener.is_some() {
-
                     let brief: String = take_chars(&text, 240);
                     crate::trace::note(
                         "control",
                         &format!(
                             "重复的 file 通道请求 hdr=({:#X},{},{},{},{}) n={} json={}",
-                            header.0, header.1, header.2, header.3, header.4,
-                            plain.len(), brief
+                            header.0,
+                            header.1,
+                            header.2,
+                            header.3,
+                            header.4,
+                            plain.len(),
+                            brief
                         ),
                     );
 
@@ -1328,7 +1421,6 @@ pub(super) fn run_session_once(
                 ),
             );
             if brief.to_ascii_uppercase().contains("CANCEL") || brief.contains("取消") {
-
                 return Err(Error::Protocol("对方取消了本次传输".to_string()));
             }
             continue;
@@ -1338,10 +1430,12 @@ pub(super) fn run_session_once(
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        if !pending_more && done_count > 0
-            && done_count - base_done >= expected_files.len().max(1) && active.is_none() {
-            let settled = done_acked
-                || done_at.map_or(true, |t| t.elapsed() >= DONE_ACK_GRACE);
+        if !pending_more
+            && done_count > 0
+            && done_count - base_done >= expected_files.len().max(1)
+            && active.is_none()
+        {
+            let settled = done_acked || done_at.map_or(true, |t| t.elapsed() >= DONE_ACK_GRACE);
             if settled {
                 break;
             }
@@ -1367,7 +1461,11 @@ pub(super) fn run_session_once(
         )));
     }
 
-    let drain = if done_acked { DONE_DRAIN } else { DONE_ACK_GRACE };
+    let drain = if done_acked {
+        DONE_DRAIN
+    } else {
+        DONE_ACK_GRACE
+    };
     if let Some(mut chan) = file_channel.take() {
         chan.graceful_close(drain);
     }
@@ -1378,5 +1476,9 @@ pub(super) fn run_session_once(
 
     ov::finish();
     oguard.done = true;
-    Ok(ReceiveResult { saved, bytes: total_received, clip: clip_info })
+    Ok(ReceiveResult {
+        saved,
+        bytes: total_received,
+        clip: clip_info,
+    })
 }

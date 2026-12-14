@@ -54,7 +54,6 @@ pub struct Layout {
 
 #[derive(Clone, Copy)]
 struct DragState {
-
     grab_x: i32,
     grab_y: i32,
     w: i32,
@@ -73,9 +72,8 @@ static LAST_SAVED: Mutex<Option<Layout>> = Mutex::new(None);
 
 pub fn work_area() -> (i32, i32, i32, i32) {
     let mut rc: RECT = unsafe { std::mem::zeroed() };
-    let ok = unsafe {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut RECT as *mut _, 0)
-    };
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut RECT as *mut _, 0) };
     if ok == 0 {
         (0, 0, 1280, 800)
     } else {
@@ -145,7 +143,12 @@ pub fn save_layout(x: i32, y: i32, edge: Edge) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let text = format!("{{\"x\":{},\"y\":{},\"edge\":{}}}", layout.x, layout.y, layout.edge.code());
+    let text = format!(
+        "{{\"x\":{},\"y\":{},\"edge\":{}}}",
+        layout.x,
+        layout.y,
+        layout.edge.code()
+    );
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -281,11 +284,17 @@ mod tests {
     fn parses_saved_layout() {
         assert_eq!(
             parse_layout(r#"{"x":1200,"y":40,"edge":2}"#),
-            Some(Layout { x: 1200, y: 40, edge: Edge::Right })
+            Some(Layout {
+                x: 1200,
+                y: 40,
+                edge: Edge::Right
+            })
         );
 
         assert_eq!(
-            parse_layout("\u{feff}{\"x\":-8,\"y\":0,\"edge\":1}").unwrap().edge,
+            parse_layout("\u{feff}{\"x\":-8,\"y\":0,\"edge\":1}")
+                .unwrap()
+                .edge,
             Edge::Left
         );
 
@@ -301,13 +310,18 @@ mod tests {
         let (left, top, right, bottom) = work_area();
         let (w, h) = (344, 108);
 
-        assert_eq!(clamp_to_work_area(999_999, -999_999, w, h), (right - w / 2, top));
-        assert_eq!(clamp_to_work_area(-999_999, 999_999, w, h), (left - w / 2, bottom - h / 2));
+        assert_eq!(
+            clamp_to_work_area(999_999, -999_999, w, h),
+            (right - w / 2, top)
+        );
+        assert_eq!(
+            clamp_to_work_area(-999_999, 999_999, w, h),
+            (left - w / 2, bottom - h / 2)
+        );
     }
 
     #[test]
     fn snap_then_tuck_on_left() {
-
         let (x, edge, _) = axis(10, 570, 0, 2560, Edge::Left, Edge::Right);
         assert_eq!((x, edge), (0, Edge::None));
 
@@ -317,7 +331,10 @@ mod tests {
         let (x, edge, _) = axis(-2000, 570, 0, 2560, Edge::Left, Edge::Right);
         assert_eq!((x, edge), (PEEK - 570, Edge::Left));
 
-        assert_eq!(axis(800, 570, 0, 2560, Edge::Left, Edge::Right), (800, Edge::None, 0));
+        assert_eq!(
+            axis(800, 570, 0, 2560, Edge::Left, Edge::Right),
+            (800, Edge::None, 0)
+        );
     }
 
     #[test]
@@ -333,7 +350,6 @@ mod tests {
 
     #[test]
     fn vertical_edges_tuck_to_one_edge() {
-
         let (y, edge, pen) = axis(-50, 300, 0, 1600, Edge::Top, Edge::Bottom);
         assert_eq!((y, edge, pen), (-50, Edge::Top, 50));
         let (y, edge, _) = axis(-9999, 300, 0, 1600, Edge::Top, Edge::Bottom);

@@ -34,6 +34,9 @@ rsa = { version = "0.9", features = ["sha2"] }
 rand = "0.8"
 serde_json = "1"
 base64 = "0.22"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # Windows 桌面层：socket 缓冲/keepalive、文件预分配、时区，
 # 以及托盘 / 浮层 / 自绘确认框所需的 UI、GDI、Shell、COM。

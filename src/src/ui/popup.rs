@@ -41,7 +41,6 @@ pub fn register_class(class: &str, proc: WNDPROC, extra_style: u32) {
 
 #[derive(Clone, Copy)]
 pub enum Placement {
-
     Centered,
 
     At(i32, i32),
@@ -73,7 +72,8 @@ pub fn create_layered(
     let h = crate::ui::theme::px(logical.1, dpi);
     let (x, y) = match placement {
         Placement::Centered => {
-            let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+            let (sw, sh) =
+                unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
             ((sw - w) / 2, (sh - h) / 2)
         }
         Placement::At(x, y) => (x, y),
@@ -98,7 +98,14 @@ pub fn create_layered(
     if hwnd.is_null() {
         return None;
     }
-    Some(Window { hwnd, dpi, w, h, x, y })
+    Some(Window {
+        hwnd,
+        dpi,
+        w,
+        h,
+        x,
+        y,
+    })
 }
 
 pub fn run_message_loop() {

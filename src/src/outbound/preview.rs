@@ -1,11 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::*;
 use crate::channel::Channel;
 use crate::transfer;
 use crate::{Error, Result};
 use std::path::Path;
-use super::*;
 
 pub(super) fn file_ms(path: &Path) -> u64 {
     std::fs::metadata(path)
@@ -41,7 +41,12 @@ pub(super) fn build_preview_payload(files: &[Outgoing]) -> Result<Vec<u8>> {
     let stamps: Vec<String> = files.iter().map(|f| file_ms(&f.path).to_string()).collect();
     let details: Vec<String> = files
         .iter()
-        .map(|f| format!("\"{}\"", crate::clock::format_unix_ms_wire(file_ms(&f.path))))
+        .map(|f| {
+            format!(
+                "\"{}\"",
+                crate::clock::format_unix_ms_wire(file_ms(&f.path))
+            )
+        })
         .collect();
     let metadata = format!(
         r#"{{"date_added":[{}],"date_taken":[{}],"detail_time":[{}]}}"#,
@@ -67,9 +72,7 @@ pub(super) fn send_preview(
     timeout_ms: u64,
     strict: bool,
 ) -> Result<()> {
-
     if send_frame {
-
         let body = build_preview_payload(files)?;
 
         let inner = transfer::encrypted_envelope(device_hash, session_key, &body)?;
@@ -81,7 +84,6 @@ pub(super) fn send_preview(
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     while Instant::now() < deadline {
-
         if cancelled(cancel) {
             crate::trace::note("byte", "预览等待中收到取消，停止发送");
             return Err(cancel_error(cancel));
@@ -109,13 +111,11 @@ pub(super) fn send_preview(
                     log("预览已确认，开始传输");
                     return Ok(());
                 }
-
             }
         }
     }
 
     if strict {
-
         return Err(Error::Protocol("预览未获确认".into()));
     }
 

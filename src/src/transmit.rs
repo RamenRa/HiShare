@@ -6,9 +6,7 @@ use crate::crypto;
 use crate::{tlv_encode, Error, Result};
 
 const GALLERY_EXTENSIONS: &[&str] = &[
-
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "dng", "tif", "tiff", "avif",
-
     "mp4", "mov", "mkv", "avi", "3gp", "m4v", "webm", "flv", "wmv", "mpg", "mpeg", "ts",
 ];
 
@@ -26,11 +24,14 @@ pub fn is_gallery_batch(names: &[String]) -> bool {
 }
 
 fn share_batch_category(names: &[String], folders: usize) -> String {
-
     if folders > 0 {
         return "4".to_string();
     }
-    if is_gallery_batch(names) { "0".to_string() } else { "3".to_string() }
+    if is_gallery_batch(names) {
+        "0".to_string()
+    } else {
+        "3".to_string()
+    }
 }
 
 fn file_type_histogram(names: &[String], tablet: bool) -> String {
@@ -86,11 +87,9 @@ pub fn build_offer(
         (2, display_name.to_string()),
         (3, count.to_string()),
         (4, total.to_string()),
-
         (5, folders.to_string()),
         (6, count.to_string()),
         (7, summary),
-
         (16, if tablet { "1" } else { "0" }.to_string()),
     ] {
         fields.extend(tlv_encode(tag, value.as_bytes())?);
@@ -117,7 +116,6 @@ pub fn load_or_create_identity(path: Option<&Path>) -> Result<RsaPrivateKey> {
         match crypto::from_pem(&text) {
             Ok(key) => return Ok(key),
             Err(e) => {
-
                 let bad = target.with_extension("pem.bad");
                 let _ = std::fs::rename(&target, &bad);
                 eprintln!(
@@ -133,7 +131,6 @@ pub fn load_or_create_identity(path: Option<&Path>) -> Result<RsaPrivateKey> {
     }
     match crypto::to_pem(&key) {
         Ok(pem) => {
-
             let tmp = target.with_extension("pem.tmp");
             let mut wrote_tmp = false;
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -142,7 +139,10 @@ pub fn load_or_create_identity(path: Option<&Path>) -> Result<RsaPrivateKey> {
                 .open(&tmp)
             {
                 use std::io::Write;
-                wrote_tmp = f.write_all(pem.as_bytes()).and_then(|_| f.sync_all()).is_ok();
+                wrote_tmp = f
+                    .write_all(pem.as_bytes())
+                    .and_then(|_| f.sync_all())
+                    .is_ok();
                 drop(f);
             }
 
@@ -189,7 +189,6 @@ mod tests {
 
     #[test]
     fn offer_len_follows_total_digits() {
-
         for (total, want) in [(1000u64, 56usize), (10000, 57), (100000, 58)] {
             let names: Vec<String> = vec!["a.jpg".to_string()];
             let offer = build_offer(&names, total, "PC", Some(want), false, 0).unwrap();
@@ -197,7 +196,12 @@ mod tests {
         }
 
         let names = vec!["a.jpg".to_string()];
-        assert!(build_offer(&names, 100, "PC", None, false, 0).unwrap().len() < 111);
+        assert!(
+            build_offer(&names, 100, "PC", None, false, 0)
+                .unwrap()
+                .len()
+                < 111
+        );
     }
 
     #[test]
@@ -209,7 +213,11 @@ mod tests {
         assert_eq!(share_batch_category(&video, 0), "0", "纯视频批次应走图库");
 
         let mixed_gallery = vec!["a.heic".to_string(), "b.mov".to_string()];
-        assert_eq!(share_batch_category(&mixed_gallery, 0), "0", "图片+视频混批仍属图库");
+        assert_eq!(
+            share_batch_category(&mixed_gallery, 0),
+            "0",
+            "图片+视频混批仍属图库"
+        );
 
         let docs = vec!["a.pdf".to_string(), "b.zip".to_string()];
         assert_eq!(share_batch_category(&docs, 0), "3", "文档批次走文件管理");
@@ -223,7 +231,11 @@ mod tests {
 
     #[test]
     fn extension_summary_counts() {
-        let names = vec!["a.jpg".to_string(), "b.jpg".to_string(), "c.pdf".to_string()];
+        let names = vec![
+            "a.jpg".to_string(),
+            "b.jpg".to_string(),
+            "c.pdf".to_string(),
+        ];
         let s = file_type_histogram(&names, true);
 
         assert_eq!(s, r#"{  ".jpg" : 2, ".pdf" : 1}"#);
@@ -233,13 +245,16 @@ mod tests {
     fn extension_summary_harmony_is_compact() {
         let names = vec!["a.txt".to_string()];
         assert_eq!(file_type_histogram(&names, false), r#"{"txt":1}"#);
-        let two = vec!["a.jpg".to_string(), "b.jpg".to_string(), "c.pdf".to_string()];
+        let two = vec![
+            "a.jpg".to_string(),
+            "b.jpg".to_string(),
+            "c.pdf".to_string(),
+        ];
         assert_eq!(file_type_histogram(&two, false), r#"{"jpg":2,"pdf":1}"#);
     }
 
     #[test]
     fn extension_summary_matches_real_device_bytes() {
-
         let names = vec!["x.png".to_string()];
         assert_eq!(file_type_histogram(&names, true), r#"{  ".png" : 1}"#);
     }

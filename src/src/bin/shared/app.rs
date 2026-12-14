@@ -50,11 +50,8 @@ pub fn run_cli() -> ExitCode {
 #[cfg(windows)]
 fn silence_stdio() {
     use std::os::windows::io::IntoRawHandle;
-    use windows_sys::Win32::System::Console::{
-        SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
-    };
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     if let Ok(file) = std::fs::OpenOptions::new().write(true).open("NUL") {
-
         let handle = file.into_raw_handle();
         unsafe {
             SetStdHandle(STD_OUTPUT_HANDLE, handle);
@@ -70,6 +67,7 @@ fn usage() {
 命令行用法（hishare-cli.exe）:
   hishare-cli discover [--seconds N]        扫描局域网设备（默认 12 秒）
   hishare-cli send --to <IP[:端口]> <文件...>
+  hishare-cli send --to <IPv4[:port]> --localsend-fingerprint <SHA256> <文件>
   hishare-cli send --to-all <文件...>       发给所有"现在会接收"的设备（自动跳过关了华为分享的）
   hishare-cli serve [--dest 目录] [--name 名称] [--port 5684] [--no-discovery]
   hishare-cli listen [--dest 目录] [--port 0]
@@ -159,8 +157,10 @@ fn scan(seconds: u64, quiet: bool) -> std::result::Result<Vec<Peer>, String> {
             lans = hishare::net::lans();
             for nic in &lans {
                 let ip = nic.ip.to_string();
-                let beacon = discovery::discovery_beacon(&ip, discovery::PORT, &identity, &name, true);
-                let harmony = discovery::advertisement_query_harmony(&ip, discovery::PORT, &identity, &name);
+                let beacon =
+                    discovery::discovery_beacon(&ip, discovery::PORT, &identity, &name, true);
+                let harmony =
+                    discovery::advertisement_query_harmony(&ip, discovery::PORT, &identity, &name);
                 if socket.send(nic.broadcast, &beacon).is_ok() {
                     sent += 1;
                 }
@@ -168,7 +168,9 @@ fn scan(seconds: u64, quiet: bool) -> std::result::Result<Vec<Peer>, String> {
             }
             last = Instant::now();
         }
-        let Some((host, data)) = socket.recv() else { continue };
+        let Some((host, data)) = socket.recv() else {
+            continue;
+        };
         if let Ok((peer, confirmable, message_id)) =
             discovery::parse_discovery_beacon(&data, &host, &lans)
         {
@@ -183,7 +185,11 @@ fn scan(seconds: u64, quiet: bool) -> std::result::Result<Vec<Peer>, String> {
                 continue;
             }
             if !quiet {
-                let note = if peer.accepts { "" } else { "  ← 对方未允许接收" };
+                let note = if peer.accepts {
+                    ""
+                } else {
+                    "  ← 对方未允许接收"
+                };
 
                 let tag = if peer.id.is_empty() {
                     "  [无设备标识]".to_string()
@@ -233,6 +239,29 @@ fn cmd_send(args: &[String]) -> ExitCode {
     };
     let display_name = flag_value(args, "--name").unwrap_or("Windows PC");
 
+    if let Some(pin) = flag_value(args, "--localsend-fingerprint") {
+        let Some(target) = flag_value(args, "--to") else {
+            eprintln!("LocalSend requires --to IPv4[:port]");
+            return ExitCode::FAILURE;
+        };
+        let (host, port) = target.split_once(':').unwrap_or((target, "53317"));
+        let Ok(port) = port.parse() else {
+            return ExitCode::FAILURE;
+        };
+        return match hishare::localsend::send(host, port, pin, &files, display_name, &|s| {
+            println!("{s}")
+        }) {
+            Ok(report) => {
+                println!("LocalSend OK: {} bytes", report.bytes);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     if args.iter().any(|a| a == "--to-all") {
         return send_to_all(&files, display_name);
     }
@@ -253,7 +282,7 @@ fn send_files(args: &[String]) -> std::result::Result<Vec<PathBuf>, ExitCode> {
             continue;
         }
 
-        if matches!(a.as_str(), "--to" | "--name") {
+        if matches!(a.as_str(), "--to" | "--name" | "--localsend-fingerprint") {
             skip_next = true;
             continue;
         }
@@ -449,7 +478,10 @@ fn cmd_listen(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    println!("监听 0.0.0.0:{}（所有网卡），等待连接（一次）...", listener.port);
+    println!(
+        "监听 0.0.0.0:{}（所有网卡），等待连接（一次）...",
+        listener.port
+    );
 
     let mut channel = match listener.accept(Duration::from_secs(300)) {
         Ok(c) => c,
@@ -512,22 +544,23 @@ fn serve_config(args: &[String]) -> std::result::Result<ServeConfig, String> {
 }
 
 fn run_service(cfg: ServeConfig) -> std::result::Result<(), String> {
-
     let initial_dest = cfg.dest();
-    let private = transmit::load_or_create_identity(None)
-        .map_err(|_| "身份密钥加载失败".to_string())?;
+    let private =
+        transmit::load_or_create_identity(None).map_err(|_| "身份密钥加载失败".to_string())?;
     let public_der = hishare::crypto::public_der(&private).unwrap_or_default();
     let identity = hishare::identity_v2(&public_der).unwrap_or_default();
 
-    let listener = Listener::bind("0.0.0.0", cfg.port)
-        .map_err(|e| format!("TCP 监听失败: {e}"))?;
+    let listener = Listener::bind("0.0.0.0", cfg.port).map_err(|e| format!("TCP 监听失败: {e}"))?;
 
     if let Err(e) = std::fs::create_dir_all(&initial_dest) {
         return Err(format!("创建保存目录失败: {e}"));
     }
 
+    let localsend_endpoint = hishare::localsend::start_server(&initial_dest, log_line)
+        .map_err(|e| format!("LocalSend HTTPS 接收服务启动失败: {e}"))?;
+
     if !cfg.no_discovery {
-        spawn_advertiser(identity, cfg.name.clone());
+        spawn_advertiser(identity, cfg.name.clone(), localsend_endpoint);
     }
 
     log_line(&format!(
@@ -571,15 +604,11 @@ fn run_service(cfg: ServeConfig) -> std::result::Result<(), String> {
                     log_line(&format!("[连接] 来自 {peer}"));
                 }
                 let code = serve_one(&mut channel, &key, &dest, &name, true);
-                if code != ExitCode::SUCCESS
-                    && should_log(&peer, "fail", Duration::from_secs(30))
-                {
-
+                if code != ExitCode::SUCCESS && should_log(&peer, "fail", Duration::from_secs(30)) {
                     log_line(&format!("[握手失败] {peer}"));
                 }
             });
         if let Err(e) = spawned {
-
             log_line(&format!("[错误] 无法创建接收线程：{e}"));
         }
     }
@@ -632,12 +661,9 @@ fn cmd_tray(args: &[String]) -> ExitCode {
         .collect();
     let guard = unsafe { CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr()) };
 
-    let already_running =
-        unsafe { windows_sys::Win32::Foundation::GetLastError() } == 183;
+    let already_running = unsafe { windows_sys::Win32::Foundation::GetLastError() } == 183;
     if !guard.is_null() && already_running {
-
         if !hishare::tray::poke_running_instance() {
-
             hishare::tray::alert_blocking(
                 "HiShare 已经在运行了",
                 &format!(
@@ -710,8 +736,25 @@ fn broadcast_text(lans: &[hishare::net::Nic]) -> String {
         .join("、")
 }
 
-fn spawn_advertiser(identity: String, name: String) {
+fn spawn_advertiser(identity: String, name: String, localsend: hishare::localsend::Endpoint) {
+    hishare::localsend::watch_known_peers(log_line);
     std::thread::spawn(move || {
+        let local_socket = match discovery::LocalSendSocket::bind() {
+            Ok(socket) => {
+                log_line(&format!(
+                    "[LocalSend] 监听 UDP 0.0.0.0:{}",
+                    discovery::LOCALSEND_PORT
+                ));
+                Some(socket)
+            }
+            Err(e) => {
+                log_line(&format!(
+                    "[LocalSend] 绑定 UDP {} 失败：{e}",
+                    discovery::LOCALSEND_PORT
+                ));
+                None
+            }
+        };
         let socket = match discovery::DiscoverySocket::bind() {
             Ok(socket) => socket,
             Err(e) => {
@@ -732,6 +775,19 @@ fn spawn_advertiser(identity: String, name: String) {
         ));
 
         let mut last_broadcast = long_ago(10);
+        let announcement = serde_json::json!({
+            "alias": name,
+            "version": "2.2",
+            "deviceModel": "Windows",
+            "deviceType": "desktop",
+            "fingerprint": localsend.fingerprint,
+            "port": localsend.port,
+            "protocol": "https",
+            "announce": true,
+            "download": false
+        })
+        .to_string()
+        .into_bytes();
 
         let mut last_answer: Vec<(String, Instant)> = Vec::new();
 
@@ -741,6 +797,46 @@ fn spawn_advertiser(identity: String, name: String) {
         let mut last_failures = 0usize;
 
         loop {
+            if let Some((host, data)) = local_socket
+                .as_ref()
+                .and_then(discovery::LocalSendSocket::recv)
+            {
+                if let Some((id, alias, device_type, port, _model, https)) =
+                    discovery::parse_localsend_announce(&data)
+                {
+                    if !id.eq_ignore_ascii_case(&localsend.fingerprint)
+                        && !lans.iter().any(|nic| nic.ip.to_string() == host)
+                    {
+                        let kind = match device_type.as_str() {
+                            "desktop" | "headless" | "server" => "computer",
+                            "mobile" => "phone",
+                            _ => "device",
+                        };
+                        hishare::peers::upsert_protocol(
+                            &format!("localsend:{}", id.to_ascii_uppercase()),
+                            &alias,
+                            &host,
+                            port,
+                            kind,
+                            true,
+                            hishare::peers::PeerProtocol::LocalSend,
+                        );
+                        log_line(&format!(
+                            "[LocalSend] 发现 {} ({}) @ {}:{} {}",
+                            alias,
+                            device_type,
+                            host,
+                            port,
+                            if https { "HTTPS" } else { "HTTP" }
+                        ));
+                        if https {
+                            if let Ok(address) = format!("{host}:{port}").parse() {
+                                hishare::localsend::watch_peer(address, id, log_line);
+                            }
+                        }
+                    }
+                }
+            }
             if let Some((host, data)) = socket.recv() {
                 let Ok(src) = host.parse::<Ipv4Addr>() else {
                     continue;
@@ -833,13 +929,8 @@ fn spawn_advertiser(identity: String, name: String) {
                 let mut failures = 0usize;
                 for nic in &lans {
                     let be = nic.ip.to_string();
-                    let beacon = discovery::discovery_beacon(
-                        &be,
-                        discovery::PORT,
-                        &identity,
-                        &name,
-                        true,
-                    );
+                    let beacon =
+                        discovery::discovery_beacon(&be, discovery::PORT, &identity, &name, true);
                     if socket.send(nic.broadcast, &beacon).is_err() {
                         failures += 1;
                     }
@@ -873,6 +964,12 @@ fn spawn_advertiser(identity: String, name: String) {
                     last_query = Instant::now();
                 }
                 last_broadcast = Instant::now();
+                if let Some(local_socket) = local_socket.as_ref() {
+                    let sent = local_socket.announce(&announcement, &lans);
+                    if sent == 0 {
+                        log_line("[LocalSend] 组播公告未能从任何网卡发出");
+                    }
+                }
             }
         }
     });
@@ -906,6 +1003,10 @@ fn serve_one(
         session.peer
     );
 
+    // Show blue dot on the device card while awaiting user confirmation.
+    #[cfg(windows)]
+    hishare::peers::set_trans_state(&session.peer, hishare::peers::TransState::WaitReceive);
+
     let answer = hishare::confirm::ask(
         &session.peer,
         session.file_count,
@@ -917,23 +1018,22 @@ fn serve_one(
 
     hishare::receive::record_drained(channel, &session, answer.drained);
 
-    match hishare::receive::run_session(
-        &session,
-        channel,
-        dest,
-        name,
-        Duration::from_secs(600),
-    ) {
+    match hishare::receive::run_session(&session, channel, dest, name, Duration::from_secs(600)) {
         Ok(_result) if !session.accepted => {
             println!("[拒绝] 已拒绝本次分享，未接收任何文件");
+            #[cfg(windows)]
+            hishare::peers::set_trans_state(&session.peer, hishare::peers::TransState::Online);
             ExitCode::SUCCESS
         }
         Ok(result) => {
-
             println!(
                 "[完成] 收到 {} 个文件{}，{:.1} MB",
                 result.saved.len(),
-                if result.clip.is_some() { " + 1 段文本" } else { "" },
+                if result.clip.is_some() {
+                    " + 1 段文本"
+                } else {
+                    ""
+                },
                 result.bytes as f64 / 1048576.0
             );
             for path in &result.saved {
@@ -947,6 +1047,12 @@ fn serve_one(
                 }
             }
             let _ = std::io::stdout().flush();
+
+            if !result.saved.is_empty() {
+                let key = hishare::peers::id_for_host(&session.peer)
+                    .unwrap_or_else(|| session.peer.clone());
+                hishare::peers::whitelist_add(&key);
+            }
 
             announce(&session.peer, session.accepted, Some(&result), None);
             ExitCode::SUCCESS
@@ -968,6 +1074,25 @@ fn announce(
     #[cfg(windows)]
     if let Some((title, body)) = hishare::receive::toast_for(peer, accepted, result, err) {
         hishare::tray::notify(&title, &body);
+        // When files were received successfully, add paths to peer for quick-open buttons.
+        // add_received_path also resets trans_state → Online.
+        if err.is_none() {
+            if let Some(r) = result {
+                if !r.saved.is_empty() {
+                    for path in &r.saved {
+                        if let Some(s) = path.to_str() {
+                            hishare::peers::add_received_path(peer, s.to_string());
+                        }
+                    }
+                } else {
+                    // Accepted but no files saved (e.g. rejected or empty); reset dot.
+                    hishare::peers::set_trans_state(peer, hishare::peers::TransState::Online);
+                }
+            }
+        } else {
+            // Receive error — show red dot briefly, then it will be reset on next Online upsert.
+            hishare::peers::set_trans_state(peer, hishare::peers::TransState::Error);
+        }
     }
     #[cfg(not(windows))]
     let _ = (peer, accepted, result, err);

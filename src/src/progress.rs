@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
@@ -22,7 +22,7 @@ mod card {
     }
     pub fn finish() {}
 
-fn fail() {}
+    fn fail() {}
     pub fn abort() {}
     pub fn state() -> u8 {
         0
@@ -40,6 +40,7 @@ pub struct Task {
     label: Mutex<String>,
 
     target: Mutex<String>,
+    target_host: Mutex<String>,
 
     files: AtomicUsize,
     written: AtomicU64,
@@ -58,6 +59,7 @@ impl Task {
             outgoing: AtomicU8::new(u8::from(outgoing)),
             label: Mutex::new(String::new()),
             target: Mutex::new(String::new()),
+            target_host: Mutex::new(String::new()),
             files: AtomicUsize::new(0),
             written: AtomicU64::new(0),
             total: AtomicU64::new(0),
@@ -77,6 +79,13 @@ impl Task {
         self.target.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    fn host(&self) -> String {
+        self.target_host
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
     fn set_label(&self, text: &str) {
         if let Ok(mut slot) = self.label.lock() {
             *slot = text.to_string();
@@ -94,10 +103,16 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<Task>>> = const { RefCell::new(None) };
 
     static PENDING_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
+
+    static PENDING_HOST: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub fn set_target(name: &str) {
     PENDING_TARGET.with(|slot| *slot.borrow_mut() = Some(name.to_string()));
+}
+
+pub fn set_target_host(host: &str) {
+    PENDING_HOST.with(|slot| *slot.borrow_mut() = Some(host.to_string()));
 }
 
 fn target_name(t: &Task) -> String {
@@ -109,12 +124,31 @@ fn target_name(t: &Task) -> String {
     }
 }
 
+/// Applies a `TransState` to the current task's target host, if the drop
+/// panel is showing. Only meaningful on Windows; no-op elsewhere.
+#[cfg(windows)]
+fn mark_trans_state(state: crate::peers::TransState) {
+    if !card::is_drop_panel() {
+        return;
+    }
+    let Some(t) = current() else { return };
+    let host = t.host();
+    if !host.is_empty() {
+        crate::peers::set_trans_state(&host, state);
+    }
+}
+
 pub fn begin(outgoing: bool, label: &str, files: usize, total: u64) -> Arc<Task> {
     let task = Arc::new(Task::new(outgoing));
     task.set_label(label);
     if let Some(name) = PENDING_TARGET.with(|slot| slot.borrow().clone()) {
         if let Ok(mut slot) = task.target.lock() {
             *slot = name;
+        }
+    }
+    if let Some(host) = PENDING_HOST.with(|slot| slot.borrow().clone()) {
+        if let Ok(mut slot) = task.target_host.lock() {
+            *slot = host;
         }
     }
     task.files.store(files, Ordering::SeqCst);
@@ -228,10 +262,37 @@ fn render() {
         let state = t.state.load(Ordering::SeqCst);
         let previous = t.rendered.swap(state, Ordering::SeqCst);
         let name = &views[0].0;
+        // When the Drop panel is showing, update the dot instead of switching to
+        // the Progress panel.
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            let host = t.host();
+            let ts = match state {
+                PREPARING | WAITING => crate::peers::TransState::WaitReceive,
+                RUNNING => crate::peers::TransState::Transferring,
+                _ => crate::peers::TransState::Online,
+            };
+            if !host.is_empty() {
+                crate::peers::set_trans_state(&host, ts);
+            }
+            if previous != state {
+                match state {
+                    PREPARING => crate::tray::notify("正在准备发送", name),
+                    WAITING => crate::tray::notify("等待对方接收", name),
+                    _ => {}
+                }
+            }
+            card::set_views(views);
+            return;
+        }
         if previous != state {
             match state {
-                PREPARING => card::preparing(name),
-                WAITING => card::waiting(name),
+                PREPARING => {
+                    crate::tray::notify("正在准备发送", name);
+                }
+                WAITING => {
+                    crate::tray::notify("等待对方接收", name);
+                }
                 RUNNING => card::start(name),
                 _ => {}
             }
@@ -242,6 +303,26 @@ fn render() {
             card::update(views[0].1, views[0].2);
         }
     } else {
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            // Multiple tasks while the Drop panel is showing: keep the panel,
+            // mark each task's host as transferring.
+            for t in &tasks {
+                let host = t.host();
+                if !host.is_empty() {
+                    crate::peers::set_trans_state(
+                        &host,
+                        if t.state.load(Ordering::SeqCst) == RUNNING {
+                            crate::peers::TransState::Transferring
+                        } else {
+                            crate::peers::TransState::WaitReceive
+                        },
+                    );
+                }
+            }
+            card::set_views(views);
+            return;
+        }
 
         card::show_progress(&views[0].0);
     }
@@ -254,9 +335,37 @@ fn render() {
 
 fn enter(state: u8, name: &str) {
     let Some(t) = current() else {
+        // No task bound on this thread — this is the outbound path using the
+        // legacy single-task overlay.  When the Drop panel is showing we must
+        // not switch away from it; instead we update the dot colour and show a
+        // brief toast so the user knows something is happening.
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            let host = PENDING_HOST
+                .with(|s| s.borrow().clone())
+                .unwrap_or_default();
+            let ts = match state {
+                PREPARING | WAITING => crate::peers::TransState::WaitReceive,
+                RUNNING => crate::peers::TransState::Transferring,
+                _ => crate::peers::TransState::Online,
+            };
+            if !host.is_empty() {
+                crate::peers::set_trans_state(&host, ts);
+            }
+            match state {
+                PREPARING => crate::tray::notify("正在准备发送", name),
+                WAITING => crate::tray::notify("等待对方接收", name),
+                _ => {}
+            }
+            return;
+        }
         match state {
-            PREPARING => card::preparing(name),
-            WAITING => card::waiting(name),
+            PREPARING => {
+                crate::tray::notify("正在准备发送", name);
+            }
+            WAITING => {
+                crate::tray::notify("等待对方接收", name);
+            }
             _ => card::start(name),
         }
         return;
@@ -327,11 +436,24 @@ fn retire(task: &Arc<Task>, state: u8) {
 
 pub fn finish() {
     let Some(t) = current() else {
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            mark_trans_state(crate::peers::TransState::Online);
+            return;
+        }
         card::finish();
         return;
     };
     retire(&t, DONE);
     if live().is_empty() {
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            mark_trans_state(crate::peers::TransState::Online);
+            if let Ok(mut list) = TASKS.lock() {
+                list.clear();
+            }
+            return;
+        }
         card::finish();
         if let Ok(mut list) = TASKS.lock() {
             list.clear();
@@ -343,11 +465,24 @@ pub fn finish() {
 
 pub fn fail() {
     let Some(t) = current() else {
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            mark_trans_state(crate::peers::TransState::Error);
+            return;
+        }
         card::fail();
         return;
     };
     retire(&t, FAILED);
     if live().is_empty() {
+        #[cfg(windows)]
+        if card::is_drop_panel() {
+            mark_trans_state(crate::peers::TransState::Error);
+            if let Ok(mut list) = TASKS.lock() {
+                list.clear();
+            }
+            return;
+        }
         card::fail();
         if let Ok(mut list) = TASKS.lock() {
             list.clear();
@@ -364,7 +499,14 @@ pub fn abort() {
                 fail();
             }
         }
-        None => card::abort(),
+        None => {
+            #[cfg(windows)]
+            if card::is_drop_panel() {
+                mark_trans_state(crate::peers::TransState::Error);
+                return;
+            }
+            card::abort();
+        }
     }
 }
 

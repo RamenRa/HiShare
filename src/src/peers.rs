@@ -4,16 +4,34 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct PeerInfo {
-
     pub id: String,
     pub name: String,
     pub host: String,
     pub port: u16,
     pub kind: String,
+    pub protocol: PeerProtocol,
     pub seen: Instant,
 
     pub gap: Duration,
     pub accepts: bool,
+
+    pub trans_state: TransState,
+    pub received_paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeerProtocol {
+    #[default]
+    HuaweiShare,
+    LocalSend,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransState {
+    Online,       // 绿色，无传输
+    WaitReceive,  // 蓝色，等待接收
+    Transferring, // 蓝色闪烁，传输中
+    Error,        // 红色，传输错误（常驻）
 }
 
 static PEERS: Mutex<Vec<PeerInfo>> = Mutex::new(Vec::new());
@@ -31,6 +49,9 @@ fn targets_path() -> std::path::PathBuf {
 }
 
 fn same_device(a: &PeerInfo, b: &PeerInfo) -> bool {
+    if a.protocol != b.protocol {
+        return false;
+    }
     if !a.id.is_empty() && !b.id.is_empty() {
         a.id == b.id
     } else {
@@ -48,7 +69,8 @@ pub fn short_id(id: &str) -> &str {
 fn targets_json(list: &[PeerInfo]) -> String {
     let items: Vec<serde_json::Value> = list
         .iter()
-        .map(|p| serde_json::json!({ "id": p.id, "name": p.name, "host": p.host }))
+        .map(|p| serde_json::json!({ "id": p.id, "name": p.name, "host": p.host,
+            "protocol": match p.protocol { PeerProtocol::HuaweiShare => "huawei", PeerProtocol::LocalSend => "localsend" } }))
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({ "targets": items }))
         .unwrap_or_else(|_| "{\"targets\":[]}".to_string())
@@ -88,22 +110,31 @@ fn parse_targets(text: &str) -> Vec<PeerInfo> {
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
+            let protocol = match item.get("protocol").and_then(|v| v.as_str()) {
+                Some("localsend") => PeerProtocol::LocalSend,
+                Some("huawei") => PeerProtocol::HuaweiShare,
+                None if id.starts_with("localsend:") => PeerProtocol::LocalSend,
+                None => PeerProtocol::HuaweiShare,
+                _ => return None,
+            };
             Some(PeerInfo {
                 id,
                 name,
                 host,
                 port: 0,
                 kind: String::new(),
+                protocol,
                 seen: stale,
                 gap: Duration::ZERO,
                 accepts: true,
+                trans_state: TransState::Online,
+                received_paths: Vec::new(),
             })
         })
         .collect()
 }
 
 fn save_targets() {
-
     if cfg!(test) {
         return;
     }
@@ -155,11 +186,15 @@ fn bump() {
 }
 
 pub const ONLINE_WINDOW: Duration = Duration::from_secs(15);
+const LOCAL_SEND_ONLINE_WINDOW: Duration = Duration::from_secs(12);
 const ONLINE_WINDOW_FLOOR: Duration = Duration::from_secs(4);
 const RHYTHM_MEMORY: Duration = Duration::from_secs(60);
 const GAP_WEIGHT: u32 = 3;
 
 pub fn offline_after(peer: &PeerInfo) -> Duration {
+    if peer.protocol == PeerProtocol::LocalSend {
+        return LOCAL_SEND_ONLINE_WINDOW;
+    }
     if peer.gap.is_zero() {
         return ONLINE_WINDOW;
     }
@@ -190,6 +225,26 @@ fn online_match(want: &PeerInfo) -> Option<PeerInfo> {
 }
 
 pub fn upsert(id: &str, name: &str, host: &str, port: u16, kind: &str, accepts: bool) {
+    upsert_protocol(
+        id,
+        name,
+        host,
+        port,
+        kind,
+        accepts,
+        PeerProtocol::HuaweiShare,
+    );
+}
+
+pub fn upsert_protocol(
+    id: &str,
+    name: &str,
+    host: &str,
+    port: u16,
+    kind: &str,
+    accepts: bool,
+    protocol: PeerProtocol,
+) {
     if crate::env::present("HISHARE_DEBUG") {
         use std::io::Write;
         let line = format!("{name}\t{host}:{port}\t{kind}\t{id}\n");
@@ -206,16 +261,18 @@ pub fn upsert(id: &str, name: &str, host: &str, port: u16, kind: &str, accepts: 
     let mut index = if id.is_empty() {
         None
     } else {
-        list.iter().position(|p| p.id == id)
+        list.iter()
+            .position(|p| p.id == id && p.protocol == protocol)
     };
     let mut replaced: Option<String> = None;
     if index.is_none() {
-        if let Some(position) = list.iter().position(|p| p.host == host) {
-
+        if let Some(position) = list
+            .iter()
+            .position(|p| p.host == host && p.protocol == protocol)
+        {
             if id.is_empty() || list[position].id.is_empty() || list[position].id == id {
                 index = Some(position);
             } else {
-
                 replaced = Some(list[position].name.clone());
                 list.remove(position);
             }
@@ -223,7 +280,6 @@ pub fn upsert(id: &str, name: &str, host: &str, port: u16, kind: &str, accepts: 
     }
 
     if let Some(index) = index {
-
         let slot = &mut list[index];
         let mut changed = false;
         if !id.is_empty() && slot.id != id {
@@ -251,6 +307,10 @@ pub fn upsert(id: &str, name: &str, host: &str, port: u16, kind: &str, accepts: 
             slot.kind.push_str(kind);
             changed = true;
         }
+        if slot.protocol != protocol {
+            slot.protocol = protocol;
+            changed = true;
+        }
         if slot.accepts != accepts {
             slot.accepts = accepts;
             changed = true;
@@ -273,7 +333,6 @@ pub fn upsert(id: &str, name: &str, host: &str, port: u16, kind: &str, accepts: 
         return;
     }
     if list.len() >= 32 {
-
         if let Some(index) = list
             .iter()
             .enumerate()
@@ -289,9 +348,12 @@ pub fn upsert(id: &str, name: &str, host: &str, port: u16, kind: &str, accepts: 
         host: host.to_string(),
         port,
         kind: kind.to_string(),
+        protocol,
         seen: Instant::now(),
         gap: Duration::ZERO,
         accepts,
+        trans_state: TransState::Online,
+        received_paths: Vec::new(),
     });
     bump();
 }
@@ -312,24 +374,12 @@ pub fn wanted() -> Vec<PeerInfo> {
 
     let mut learned: Vec<String> = Vec::new();
     slot.retain_mut(|want| {
-
-        let fresh = live.iter().find(|p| {
-            if !want.id.is_empty() {
-                !p.id.is_empty() && p.id == want.id
-            } else {
-                p.host == want.host
-            }
-        });
+        let fresh = live.iter().find(|p| same_device(want, p));
         let Some(fresh) = fresh else {
-
             return true;
         };
         if want.id.is_empty() && !fresh.id.is_empty() {
-            learned.push(format!(
-                "{} → {}",
-                fresh.name,
-                short_id(&fresh.id)
-            ));
+            learned.push(format!("{} → {}", fresh.name, short_id(&fresh.id)));
             want.id = fresh.id.clone();
         }
         want.host = fresh.host.clone();
@@ -343,6 +393,7 @@ pub fn wanted() -> Vec<PeerInfo> {
         if want.kind != fresh.kind {
             want.kind = fresh.kind.clone();
         }
+        want.protocol = fresh.protocol;
         true
     });
     let list = slot.clone();
@@ -368,7 +419,6 @@ fn auto_peer() -> Option<PeerInfo> {
 pub fn selected() -> Vec<PeerInfo> {
     let wants = wanted();
     if wants.is_empty() {
-
         return auto_peer().into_iter().collect();
     }
 
@@ -380,14 +430,9 @@ pub fn is_target(peer: &PeerInfo) -> bool {
 }
 
 pub fn toggle_target(peer: &PeerInfo) -> bool {
-
     let auto_hit = AUTO
         .lock()
-        .map(|slot| {
-            slot.as_ref()
-                .map(|p| same_device(p, peer))
-                .unwrap_or(false)
-        })
+        .map(|slot| slot.as_ref().map(|p| same_device(p, peer)).unwrap_or(false))
         .unwrap_or(false);
     if auto_hit {
         if let Ok(mut slot) = AUTO.lock() {
@@ -443,7 +488,21 @@ pub fn prune_offline() -> usize {
     let mut devices = 0;
     if let Ok(mut list) = PEERS.lock() {
         let before = list.len();
-        list.retain(online);
+        list.retain(|peer| peer.protocol == PeerProtocol::LocalSend || online(peer));
+        devices = before - list.len();
+    }
+    if devices > 0 {
+        bump();
+    }
+    devices
+}
+
+/// Remove devices that have stopped announcing, without coupling cleanup to UI redraws.
+pub fn expire_offline() -> usize {
+    let mut devices = 0;
+    if let Ok(mut list) = PEERS.lock() {
+        let before = list.len();
+        list.retain(|peer| peer.accepts && peer.seen.elapsed() <= offline_after(peer));
         devices = before - list.len();
     }
     if devices > 0 {
@@ -526,6 +585,78 @@ pub fn revision() -> u64 {
     REVISION.load(Ordering::SeqCst)
 }
 
+pub fn all_peers() -> Vec<PeerInfo> {
+    PEERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Update the transmission state for the peer matching `host`.
+pub fn set_trans_state(host: &str, state: TransState) {
+    let ip = host.split(':').next().unwrap_or(host);
+    if let Ok(mut list) = PEERS.lock() {
+        for peer in list.iter_mut() {
+            if peer.protocol == PeerProtocol::HuaweiShare && (peer.host == ip || peer.host == host)
+            {
+                peer.trans_state = state;
+                break;
+            }
+        }
+    }
+    bump();
+}
+
+/// Returns the current transmission state for the peer matching `host`.
+pub fn get_trans_state(host: &str) -> Option<TransState> {
+    let ip = host.split(':').next().unwrap_or(host);
+    let list = PEERS.lock().ok()?;
+    list.iter()
+        .find(|p| p.host == ip || p.host == host)
+        .map(|p| p.trans_state.clone())
+}
+
+/// Appends a received file path for the peer matching `host` and sets its
+/// state to `Online` so the card can render the quick-open buttons.
+pub fn add_received_path(host: &str, path: String) {
+    let ip = host.split(':').next().unwrap_or(host);
+    if let Ok(mut list) = PEERS.lock() {
+        for peer in list.iter_mut() {
+            if peer.protocol == PeerProtocol::HuaweiShare && (peer.host == ip || peer.host == host)
+            {
+                peer.received_paths.push(path);
+                peer.trans_state = TransState::Online;
+                break;
+            }
+        }
+    }
+    bump();
+}
+
+/// Returns the received file paths for the peer matching `host`.
+pub fn get_received_paths(host: &str) -> Vec<String> {
+    let ip = host.split(':').next().unwrap_or(host);
+    if let Ok(list) = PEERS.lock() {
+        for peer in list.iter() {
+            if peer.host == ip || peer.host == host {
+                return peer.received_paths.clone();
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Clears received file paths for the peer matching `host`.
+pub fn clear_received_paths(host: &str) {
+    let ip = host.split(':').next().unwrap_or(host);
+    if let Ok(mut list) = PEERS.lock() {
+        for peer in list.iter_mut() {
+            if peer.host == ip || peer.host == host {
+                peer.received_paths.clear();
+                break;
+            }
+        }
+    }
+    bump();
+}
+
 pub fn name_for_host(host: &str) -> Option<String> {
     let ip = host.split(':').next().unwrap_or(host);
     let list = PEERS.lock().ok()?;
@@ -542,6 +673,86 @@ pub enum Verdict {
 
 static VERDICTS: Mutex<Vec<(String, Verdict, Instant)>> = Mutex::new(Vec::new());
 
+static WHITELIST: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+fn whitelist_path() -> std::path::PathBuf {
+    crate::store::path("whitelist.json")
+}
+
+/// Outgoing transfers identify the protocol endpoint, including on dual-protocol phones.
+pub fn set_peer_trans_state(target: &PeerInfo, state: TransState) {
+    if let Ok(mut list) = PEERS.lock() {
+        if let Some(peer) = list.iter_mut().find(|p| same_device(p, target)) {
+            if peer.trans_state != state {
+                peer.trans_state = state;
+                bump();
+            }
+        }
+    }
+}
+
+pub fn id_for_host(host: &str) -> Option<String> {
+    let ip = host.split(':').next().unwrap_or(host);
+    PEERS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|p| p.protocol == PeerProtocol::HuaweiShare && (p.host == ip || p.host == host))
+        .filter(|p| !p.id.is_empty())
+        .map(|p| p.id.clone())
+}
+
+fn load_whitelist() -> std::collections::HashSet<String> {
+    if cfg!(test) {
+        return std::collections::HashSet::new();
+    }
+    std::fs::read_to_string(whitelist_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !id.trim().is_empty())
+        .collect()
+}
+
+fn save_whitelist(ids: &std::collections::HashSet<String>) {
+    if cfg!(test) {
+        return;
+    }
+    let path = whitelist_path();
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(text) = serde_json::to_string_pretty(ids) {
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+pub fn whitelist_add(peer_id: &str) {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return;
+    }
+    let Ok(mut slot) = WHITELIST.lock() else {
+        return;
+    };
+    let ids = slot.get_or_insert_with(load_whitelist);
+    if ids.insert(peer_id.to_string()) {
+        save_whitelist(ids);
+    }
+}
+
+pub fn whitelist_contains(peer_id: &str) -> bool {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return false;
+    }
+    let Ok(mut slot) = WHITELIST.lock() else {
+        return false;
+    };
+    slot.get_or_insert_with(load_whitelist).contains(peer_id)
+}
+
 const VERDICT_TTL: Duration = Duration::from_secs(180);
 
 pub fn mark_verdict(host: &str, verdict: Verdict) {
@@ -557,9 +768,7 @@ pub fn verdict(host: &str) -> Option<Verdict> {
         return None;
     };
     list.retain(|(_, _, at)| at.elapsed() < VERDICT_TTL);
-    list.iter()
-        .find(|(h, _, _)| h == host)
-        .map(|(_, v, _)| *v)
+    list.iter().find(|(h, _, _)| h == host).map(|(_, v, _)| *v)
 }
 
 #[cfg(test)]
@@ -576,20 +785,16 @@ pub(crate) fn reset_for_test() {
     if let Ok(mut slot) = AUTO.lock() {
         *slot = None;
     }
+    if let Ok(mut slot) = WHITELIST.lock() {
+        *slot = Some(std::collections::HashSet::new());
+    }
 
     USER_CLEARED.store(true, Ordering::SeqCst);
     bump();
 }
 
 #[cfg(test)]
-pub(crate) fn upsert_aged(
-    id: &str,
-    name: &str,
-    host: &str,
-    port: u16,
-    kind: &str,
-    age: Duration,
-) {
+pub(crate) fn upsert_aged(id: &str, name: &str, host: &str, port: u16, kind: &str, age: Duration) {
     upsert(id, name, host, port, kind, true);
     if let Ok(mut list) = PEERS.lock() {
         if let Some(peer) = list.iter_mut().find(|p| {
@@ -610,6 +815,93 @@ pub(crate) fn upsert_aged(
 mod tests {
     use super::*;
 
+    #[test]
+    fn dual_protocol_phone_keeps_targets_and_states_independent() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        // Start with an old Huawei target that only knows the address.
+        WANTED
+            .lock()
+            .unwrap()
+            .push(peer("Phone", "10.0.0.8", Duration::ZERO));
+        upsert_protocol(
+            "localsend:ABC",
+            "Phone",
+            "10.0.0.8",
+            53317,
+            "mobile",
+            true,
+            PeerProtocol::LocalSend,
+        );
+        assert!(selected().is_empty());
+        assert!(wanted()[0].id.is_empty());
+        upsert("HW-ID", "Phone", "10.0.0.8", 40000, "phone", true);
+        assert_eq!(selected()[0].protocol, PeerProtocol::HuaweiShare);
+        let local = snapshot()
+            .into_iter()
+            .find(|p| p.protocol == PeerProtocol::LocalSend)
+            .unwrap();
+        toggle_target(&local);
+        assert_eq!(selected().len(), 2);
+        set_peer_trans_state(&local, TransState::Error);
+        set_trans_state("10.0.0.8", TransState::Transferring);
+        let peers = snapshot();
+        assert_eq!(
+            peers
+                .iter()
+                .find(|p| p.protocol == PeerProtocol::LocalSend)
+                .unwrap()
+                .trans_state,
+            TransState::Error
+        );
+        assert_eq!(
+            peers
+                .iter()
+                .find(|p| p.protocol == PeerProtocol::HuaweiShare)
+                .unwrap()
+                .trans_state,
+            TransState::Transferring
+        );
+        assert_eq!(id_for_host("10.0.0.8").as_deref(), Some("HW-ID"));
+        let revision = revision();
+        for _ in 0..20 {
+            upsert("HW-ID", "Phone", "10.0.0.8", 40000, "phone", true);
+            upsert_protocol(
+                "localsend:ABC",
+                "Phone",
+                "10.0.0.8",
+                53317,
+                "mobile",
+                true,
+                PeerProtocol::LocalSend,
+            );
+        }
+        assert_eq!(snapshot().len(), 2);
+        assert_eq!(super::revision(), revision);
+        reset();
+    }
+
+    #[test]
+    fn localsend_target_survives_restart_and_legacy_storage() {
+        let mut local = peer("Phone", "10.0.0.8", Duration::ZERO);
+        local.protocol = PeerProtocol::LocalSend;
+        local.id = "localsend:ABC".into();
+        let back = parse_targets(&targets_json(&[local]));
+        assert_eq!(back[0].protocol, PeerProtocol::LocalSend);
+        let legacy = parse_targets(r#"{"targets":[{"host":"10.0.0.8","id":"localsend:ABC"}]}"#);
+        assert_eq!(legacy[0].protocol, PeerProtocol::LocalSend);
+    }
+
+    #[test]
+    fn localsend_announcement_bursts_do_not_shorten_online_window() {
+        let mut local = peer("Phone", "10.0.0.8", Duration::from_secs(20));
+        local.protocol = PeerProtocol::LocalSend;
+        local.gap = Duration::from_millis(10);
+        assert!(online(&local));
+        local.seen = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+        assert!(!online(&local));
+    }
+
     const OVER_OFFLINE: Duration = Duration::from_secs(16);
 
     fn peer(name: &str, host: &str, age: Duration) -> PeerInfo {
@@ -619,9 +911,12 @@ mod tests {
             host: host.to_string(),
             port: 1234,
             kind: "phone".to_string(),
+            protocol: PeerProtocol::HuaweiShare,
             seen: Instant::now().checked_sub(age).unwrap_or_else(Instant::now),
             gap: Duration::ZERO,
             accepts: true,
+            trans_state: TransState::Online,
+            received_paths: Vec::new(),
         }
     }
 
@@ -646,7 +941,10 @@ mod tests {
 
         upsert("", "手机B", "10.0.0.2", 5678, "phone", true);
         assert_eq!(
-            selected().iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
+            selected()
+                .iter()
+                .map(|p| p.host.as_str())
+                .collect::<Vec<_>>(),
             vec!["10.0.0.1"],
             "新设备不能被自动加进发送目标"
         );
@@ -673,12 +971,18 @@ mod tests {
         assert!(!toggle_target(&a), "再点一次是取消");
         assert_eq!(selected().len(), 1);
         assert!(!is_target(&a));
-        assert!(!USER_CLEARED.load(Ordering::SeqCst), "还有一台勾着，不算清空");
+        assert!(
+            !USER_CLEARED.load(Ordering::SeqCst),
+            "还有一台勾着，不算清空"
+        );
 
         assert!(!toggle_target(&b));
         assert!(selected().is_empty());
         assert!(wanted().is_empty());
-        assert!(USER_CLEARED.load(Ordering::SeqCst), "勾掉最后一台 = 明确不要目标");
+        assert!(
+            USER_CLEARED.load(Ordering::SeqCst),
+            "勾掉最后一台 = 明确不要目标"
+        );
         reset();
     }
 
@@ -687,7 +991,10 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         upsert("", "手机A", "10.9.1.1", 1234, "phone", true);
-        let a = snapshot().into_iter().find(|p| p.host == "10.9.1.1").unwrap();
+        let a = snapshot()
+            .into_iter()
+            .find(|p| p.host == "10.9.1.1")
+            .unwrap();
         assert!(toggle_target(&a));
         assert_eq!(selected().len(), 1);
 
@@ -706,7 +1013,11 @@ mod tests {
     fn chatty_peer_goes_offline_after_four_missed_beacons() {
         let mut p = peer("手机A", "10.9.2.1", Duration::from_millis(3500));
         p.gap = Duration::from_secs(1);
-        assert_eq!(offline_after(&p), Duration::from_secs(4), "1 Hz 广播只等 4 s");
+        assert_eq!(
+            offline_after(&p),
+            Duration::from_secs(4),
+            "1 Hz 广播只等 4 s"
+        );
         assert!(online(&p), "3.5 s 没包，还在窗口内");
 
         p.seen = Instant::now()
@@ -727,7 +1038,11 @@ mod tests {
     fn slow_rhythm_scales_the_window() {
         let mut p = peer("手机A", "10.9.2.3", Duration::ZERO);
         p.gap = Duration::from_secs(3);
-        assert_eq!(offline_after(&p), Duration::from_secs(9), "3 s 一包就等 3 包");
+        assert_eq!(
+            offline_after(&p),
+            Duration::from_secs(9),
+            "3 s 一包就等 3 包"
+        );
         p.gap = Duration::from_secs(8);
         assert_eq!(offline_after(&p), ONLINE_WINDOW, "稀疏广播不许超过 15 s");
     }
@@ -756,12 +1071,18 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         upsert("", "手机A", "10.9.3.1", 1234, "phone", true);
-        let first = snapshot().into_iter().find(|p| p.host == "10.9.3.1").unwrap();
+        let first = snapshot()
+            .into_iter()
+            .find(|p| p.host == "10.9.3.1")
+            .unwrap();
         toggle_target(&first);
         assert_eq!(selected().len(), 1);
 
         upsert("", "手机A", "10.9.3.1", 1234, "phone", false);
-        assert!(selected().is_empty(), "关分享的回包 cap 无 256 位，当场掉选");
+        assert!(
+            selected().is_empty(),
+            "关分享的回包 cap 无 256 位，当场掉选"
+        );
         assert_eq!(wanted().len(), 1, "意图仍在，重开分享自动勾回");
 
         upsert("", "手机A", "10.9.3.1", 1234, "phone", true);
@@ -774,7 +1095,10 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         upsert("", "手机A", "10.9.1.7", 1234, "phone", true);
-        let a = snapshot().into_iter().find(|p| p.host == "10.9.1.7").unwrap();
+        let a = snapshot()
+            .into_iter()
+            .find(|p| p.host == "10.9.1.7")
+            .unwrap();
         toggle_target(&a);
         upsert_aged("", "手机A", "10.9.1.7", 1234, "phone", OVER_OFFLINE);
         assert!(selected().is_empty());
@@ -801,7 +1125,10 @@ mod tests {
 
         upsert_aged("", "手机A", "10.9.2.1", 1234, "phone", OVER_OFFLINE);
         assert_eq!(
-            selected().iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
+            selected()
+                .iter()
+                .map(|p| p.host.as_str())
+                .collect::<Vec<_>>(),
             vec!["10.9.2.2"],
             "只掉离线那台"
         );
@@ -811,15 +1138,44 @@ mod tests {
     }
 
     #[test]
-    fn offline_peer_stays_in_list_without_time_limit() {
+    fn stale_peer_is_removed_when_offline_cleanup_runs() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
-        upsert_aged("", "老设备", "10.9.2.9", 1234, "phone", Duration::from_secs(86400));
+        upsert_aged(
+            "",
+            "老设备",
+            "10.9.2.9",
+            1234,
+            "phone",
+            Duration::from_secs(86400),
+        );
         assert!(
             snapshot().iter().any(|p| p.host == "10.9.2.9"),
-            "一天没消息也不能自己消失"
+            "普通刷新不应造成卡片闪烁"
         );
+        assert_eq!(prune_offline(), 1, "明确清理离线设备时移除过期记录");
+        assert!(!snapshot().iter().any(|p| p.host == "10.9.2.9"));
         assert!(selected().is_empty(), "不在线就不能发");
+        reset();
+    }
+
+    #[test]
+    fn expiry_removes_offline_huawei_peer_and_keeps_live_peers() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        upsert_aged(
+            "huawei-id",
+            "离线华为设备",
+            "10.9.2.10",
+            1234,
+            "phone",
+            OVER_OFFLINE,
+        );
+        upsert("live-id", "在线华为设备", "10.9.2.11", 1234, "phone", true);
+
+        assert_eq!(expire_offline(), 1);
+        assert!(!snapshot().iter().any(|peer| peer.host == "10.9.2.10"));
+        assert!(snapshot().iter().any(|peer| peer.host == "10.9.2.11"));
         reset();
     }
 
@@ -845,7 +1201,10 @@ mod tests {
             .expect("设备应该在列表里");
         assert!(!online(&p), "有包但不接收就是离线");
         assert!(selected().is_empty(), "不该进发送目标");
-        assert!(snapshot().iter().any(|p| p.host == "10.9.9.1"), "设备还留着，灰着");
+        assert!(
+            snapshot().iter().any(|p| p.host == "10.9.9.1"),
+            "设备还留着，灰着"
+        );
         reset();
     }
 
@@ -887,7 +1246,10 @@ mod tests {
 
         upsert("", "手机A", "10.9.9.3", 1234, "phone", false);
         assert_eq!(
-            selected().iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
+            selected()
+                .iter()
+                .map(|p| p.host.as_str())
+                .collect::<Vec<_>>(),
             vec!["10.9.9.4"],
             "只掉关分享那台"
         );
@@ -906,7 +1268,11 @@ mod tests {
 
         upsert("", "开着分享", "10.9.9.6", 5678, "phone", true);
         assert_eq!(
-            view().selected.iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
+            view()
+                .selected
+                .iter()
+                .map(|p| p.host.as_str())
+                .collect::<Vec<_>>(),
             vec!["10.9.9.6"],
             "代选要跳过不接收的那台"
         );
@@ -959,15 +1325,16 @@ mod tests {
 
         upsert_aged("", "手机A", "10.9.3.1", 1234, "phone", OVER_OFFLINE);
         upsert("", "平板B", "10.9.3.2", 5678, "tablet", true);
-        assert!(
-            view().selected.is_empty(),
-            "代选过就不再挑第二台，宁可空着"
-        );
+        assert!(view().selected.is_empty(), "代选过就不再挑第二台，宁可空着");
         assert!(auto_picked(), "还记着那台");
 
         upsert("", "手机A", "10.9.3.1", 1234, "phone", true);
         assert_eq!(
-            view().selected.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            view()
+                .selected
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["手机A"]
         );
         reset();
@@ -1030,7 +1397,10 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         upsert("", "手机A", "10.9.5.1", 1234, "phone", true);
-        let a = snapshot().into_iter().find(|p| p.host == "10.9.5.1").unwrap();
+        let a = snapshot()
+            .into_iter()
+            .find(|p| p.host == "10.9.5.1")
+            .unwrap();
         toggle_target(&a);
         upsert_aged("", "手机A", "10.9.5.1", 1234, "phone", OVER_OFFLINE);
         assert_eq!(prune_offline(), 1);
@@ -1066,7 +1436,10 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         upsert("id-a", "手机A", "10.9.7.1", 1234, "phone", true);
-        let a = snapshot().into_iter().find(|p| p.host == "10.9.7.1").unwrap();
+        let a = snapshot()
+            .into_iter()
+            .find(|p| p.host == "10.9.7.1")
+            .unwrap();
         toggle_target(&a);
 
         upsert("id-b", "别人的手机", "10.9.7.1", 5678, "phone", true);
@@ -1077,7 +1450,9 @@ mod tests {
         assert_eq!(wanted().len(), 1, "旧目标要留着等手机A自己回来");
         assert_eq!(wanted()[0].id, "id-a", "意图记的是设备，不是地址");
         assert!(
-            !snapshot().iter().any(|p| p.id == "id-a" && p.host == "10.9.7.1"),
+            !snapshot()
+                .iter()
+                .any(|p| p.id == "id-a" && p.host == "10.9.7.1"),
             "被证伪的旧地址记录不该留着"
         );
         assert!(snapshot().iter().any(|p| p.id == "id-b"), "新设备进列表");
@@ -1165,7 +1540,10 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         upsert("", "无标识设备", "10.9.14.1", 1234, "phone", true);
-        let p = snapshot().into_iter().find(|p| p.host == "10.9.14.1").unwrap();
+        let p = snapshot()
+            .into_iter()
+            .find(|p| p.host == "10.9.14.1")
+            .unwrap();
         toggle_target(&p);
         assert_eq!(selected().len(), 1);
         assert_eq!(wanted()[0].id, "", "没标识就存空，别瞎编一个");
@@ -1181,9 +1559,23 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         for i in 0..32u16 {
-            upsert("", &format!("设备{i}"), &format!("10.10.0.{i}"), 1000, "phone", true);
+            upsert(
+                "",
+                &format!("设备{i}"),
+                &format!("10.10.0.{i}"),
+                1000,
+                "phone",
+                true,
+            );
         }
-        upsert_aged("", "设备0", "10.10.0.0", 1000, "phone", Duration::from_secs(3600));
+        upsert_aged(
+            "",
+            "设备0",
+            "10.10.0.0",
+            1000,
+            "phone",
+            Duration::from_secs(3600),
+        );
         upsert("", "新设备", "10.10.0.99", 1000, "phone", true);
 
         assert!(
@@ -1203,7 +1595,10 @@ mod tests {
 
         let untouched = place_selected_first(list.clone(), &[]);
         assert_eq!(
-            untouched.iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
+            untouched
+                .iter()
+                .map(|p| p.host.as_str())
+                .collect::<Vec<_>>(),
             list.iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
             "没选目标时列表顺序不变"
         );
@@ -1245,7 +1640,8 @@ mod tests {
             parse_targets("{\"targets\":{}}").is_empty(),
             "类型不对也不许崩"
         );
-        let mixed = r#"{"targets":[{"name":"","host":"10.7.1.1"},{"host":"  "},{"name":"只有名字"}]}"#;
+        let mixed =
+            r#"{"targets":[{"name":"","host":"10.7.1.1"},{"host":"  "},{"name":"只有名字"}]}"#;
         let list = parse_targets(mixed);
         assert_eq!(list.len(), 1, "没地址的条目直接丢");
         assert_eq!(list[0].name, "10.7.1.1", "名字空就用地址顶上");
@@ -1267,7 +1663,10 @@ mod tests {
         let v = view();
         assert_eq!(v.peers[0].host, "10.66.0.6");
         assert_eq!(
-            v.selected.iter().map(|p| p.host.as_str()).collect::<Vec<_>>(),
+            v.selected
+                .iter()
+                .map(|p| p.host.as_str())
+                .collect::<Vec<_>>(),
             vec!["10.66.0.6"]
         );
         assert!(v.revision >= before);

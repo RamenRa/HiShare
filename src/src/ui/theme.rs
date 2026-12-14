@@ -48,7 +48,6 @@ mod tests {
 
     #[test]
     fn palette_is_consistent() {
-
         assert_eq!(SUB, 0x0093_8E8E);
         assert_eq!(RADIUS, 22);
     }

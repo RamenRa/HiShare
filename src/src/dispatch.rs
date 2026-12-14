@@ -6,7 +6,7 @@ use crate::peers::PeerInfo;
 const MAX_PARALLEL: usize = 4;
 const PENDING_MAX: usize = 4;
 
-static ACTIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static ACTIVE: Mutex<Vec<(String, crate::peers::PeerProtocol)>> = Mutex::new(Vec::new());
 static PENDING: Mutex<Vec<(PeerInfo, Vec<PathBuf>, String)>> = Mutex::new(Vec::new());
 
 pub fn active_count() -> usize {
@@ -26,12 +26,12 @@ fn toast(title: &str, body: &str) {
 fn toast(_title: &str, _body: &str) {}
 
 struct Slot {
-    key: String,
+    key: (String, crate::peers::PeerProtocol),
 }
 
 impl Slot {
     fn acquire(peer: &PeerInfo) -> Option<Self> {
-        let key = peer.host.clone();
+        let key = (peer.host.clone(), peer.protocol);
         let mut list = ACTIVE.lock().ok()?;
         if list.iter().any(|k| *k == key) {
             return None;
@@ -53,26 +53,39 @@ impl Drop for Slot {
 }
 
 pub fn send_to(peer: PeerInfo, paths: Vec<PathBuf>, display_name: String) -> Result<usize, String> {
-    start(peer, paths, display_name, true)
+    start(Payload::Files(paths), peer, display_name, true)
+}
+
+pub fn send_text_to(peer: PeerInfo, text: String, display_name: String) -> Result<usize, String> {
+    start(Payload::Text(text), peer, display_name, true)
+}
+
+enum Payload {
+    Files(Vec<PathBuf>),
+    Text(String),
 }
 
 fn start(
+    payload: Payload,
     peer: PeerInfo,
-    paths: Vec<PathBuf>,
     display_name: String,
     allow_queue: bool,
 ) -> Result<usize, String> {
-    if paths.is_empty() {
-        return Err("没有选中文件".to_string());
-    }
-    let count = paths.len();
+    let count = match &payload {
+        Payload::Files(paths) if !paths.is_empty() => paths.len(),
+        Payload::Text(_) => 1,
+        _ => return Err("没有选中文件".to_string()),
+    };
     let Some(slot) = Slot::acquire(&peer) else {
         if !allow_queue {
             return Err("目标正忙".to_string());
         }
         let queued = match PENDING.lock() {
             Ok(mut q) if q.len() < PENDING_MAX => {
-                q.push((peer, paths, display_name));
+                match payload {
+                    Payload::Files(paths) => q.push((peer, paths, display_name)),
+                    Payload::Text(_) => return Err("剪贴板任务无法排队，请稍后重试".to_string()),
+                }
                 Ok(q.len())
             }
             Ok(_) => Err("排队太多了（最多 4 个），等前面发完再拖"),
@@ -87,10 +100,7 @@ fn start(
 
                 toast(
                     "已排队",
-                    &format!(
-                        "{count} 个文件在等前一批发完（前面还有 {} 个）",
-                        n - 1
-                    ),
+                    &format!("{count} 个文件在等前一批发完（前面还有 {} 个）", n - 1),
                 );
                 Ok(count)
             }
@@ -108,6 +118,11 @@ fn start(
         .name("hishare-send".to_string())
         .spawn(move || {
             let _slot = slot;
+
+            let (paths, text) = match payload {
+                Payload::Files(paths) => (paths, None),
+                Payload::Text(text) => (Vec::new(), Some(text)),
+            };
 
             let total: u64 = paths
                 .iter()
@@ -131,11 +146,58 @@ fn start(
             let log = |_line: &str| {};
 
             crate::progress::set_target(&peer.name);
-            let outcome =
-                crate::outbound::transmit(&peer.host, peer.port, &paths, &display_name, &log);
+            crate::progress::set_target_host(&peer.host);
+            crate::peers::set_peer_trans_state(&peer, crate::peers::TransState::WaitReceive);
+            let outcome = if let Some(text) = text {
+                match peer.protocol {
+                    crate::peers::PeerProtocol::LocalSend => crate::localsend::send_text(
+                        &peer.host,
+                        peer.port,
+                        peer.id.strip_prefix("localsend:").unwrap_or(""),
+                        &text,
+                        &display_name,
+                        &log,
+                    ),
+                    crate::peers::PeerProtocol::HuaweiShare => {
+                        if let Ok(path) = crate::clipboard::write_temp(&text) {
+                            crate::outbound::transmit(
+                                &peer.host,
+                                peer.port,
+                                &[path],
+                                &display_name,
+                                &log,
+                            )
+                        } else {
+                            Err(crate::Error::Io("写入剪贴板临时文件失败".into()))
+                        }
+                    }
+                }
+            } else {
+                match peer.protocol {
+                    crate::peers::PeerProtocol::LocalSend => crate::localsend::send(
+                        &peer.host,
+                        peer.port,
+                        peer.id.strip_prefix("localsend:").unwrap_or(""),
+                        &paths,
+                        &display_name,
+                        &log,
+                    ),
+                    crate::peers::PeerProtocol::HuaweiShare => crate::outbound::transmit(
+                        &peer.host,
+                        peer.port,
+                        &paths,
+                        &display_name,
+                        &log,
+                    ),
+                }
+            };
             match outcome {
                 Ok(report) => {
-                    crate::peers::mark_verdict(&peer.host, crate::peers::Verdict::Open);
+                    if peer.protocol == crate::peers::PeerProtocol::HuaweiShare {
+                        crate::peers::mark_verdict(&peer.host, crate::peers::Verdict::Open);
+                    }
+                    // Reset dot to green — transfer done.
+                    crate::peers::set_peer_trans_state(&peer, crate::peers::TransState::Online);
 
                     let message = format!(
                         "已发送 {} 个文件 · {} → {}",
@@ -148,12 +210,13 @@ fn start(
                 }
                 Err(e) => {
                     crate::tray::log_line(&format!("发送失败（{}）：{e}", peer.name));
+                    // Show error dot on the device card.
+                    crate::peers::set_peer_trans_state(&peer, crate::peers::TransState::Error);
                     let mut message = format!("{}：{}", peer.name, e.user_message());
-                    if e.kind() == crate::ErrorKind::Rejected {
-                        crate::peers::mark_verdict(
-                            &peer.host,
-                            crate::peers::Verdict::Closed,
-                        );
+                    if e.kind() == crate::ErrorKind::Rejected
+                        && peer.protocol == crate::peers::PeerProtocol::HuaweiShare
+                    {
+                        crate::peers::mark_verdict(&peer.host, crate::peers::Verdict::Closed);
                         if peer.kind != "computer" {
                             message.push_str(
                                 "（对方没打开华为分享，或控制中心里没设成\"所有人可见\"）",
@@ -196,7 +259,7 @@ fn drain_pending() {
         ));
 
         let backup = (peer.clone(), paths.clone(), display.clone());
-        match start(peer, paths, display, false) {
+        match start(Payload::Files(paths), peer, display, false) {
             Ok(_) => continue,
             Err(e) => {
                 if let Ok(mut q) = PENDING.lock() {
@@ -257,9 +320,12 @@ mod tests {
             host: host.to_string(),
             port: 1,
             kind: "phone".to_string(),
+            protocol: crate::peers::PeerProtocol::HuaweiShare,
             seen: std::time::Instant::now(),
             gap: std::time::Duration::ZERO,
             accepts: true,
+            trans_state: crate::peers::TransState::Online,
+            received_paths: Vec::new(),
         }
     }
 
@@ -295,7 +361,11 @@ mod tests {
     #[test]
     fn send_many_rejects_empty_file_list() {
         let _guard = lock_slots();
-        let err = send_many(vec![peer("只有一台", "10.0.0.1")], Vec::new(), "本机".into());
+        let err = send_many(
+            vec![peer("只有一台", "10.0.0.1")],
+            Vec::new(),
+            "本机".into(),
+        );
         assert_eq!(err, Err("没有选中文件".to_string()), "空文件列表不该起线程");
     }
 }

@@ -33,13 +33,19 @@ pub(super) fn is_name_list_frame(b: &[u8]) -> bool {
     if b.len() < 1000 {
         return false;
     }
-    let Ok(fields) = tlv_list(b) else { return false };
+    let Ok(fields) = tlv_list(b) else {
+        return false;
+    };
     fields.len() == 1 && fields[0].0 == 8 && fields[0].1.len() > 500
 }
 
 pub(crate) fn dump_tlvs(prefix: &str, data: &[u8], depth: usize) {
     let Ok(fields) = tlv_list(data) else {
-        eprintln!("{prefix}(非 TLV, {} 字节) {:02X?}", data.len(), &data[..data.len().min(48)]);
+        eprintln!(
+            "{prefix}(非 TLV, {} 字节) {:02X?}",
+            data.len(),
+            &data[..data.len().min(48)]
+        );
         return;
     };
     if fields.is_empty() {
@@ -71,7 +77,6 @@ pub(crate) fn dump_tlvs(prefix: &str, data: &[u8], depth: usize) {
 }
 
 pub(super) fn idle_limit() -> Duration {
-
     let secs: u64 = crate::env::num("HISHARE_IDLE_SECS", 8);
     Duration::from_secs(if secs >= 5 { secs } else { 8 })
 }
@@ -112,7 +117,10 @@ pub(super) fn log_settings(payload: &[u8], debug: bool) {
         && payload[91] == 1
         && (u32::from_be_bytes([payload[96], payload[97], payload[98], payload[99]]) & 1) != 0;
     if !ok && debug {
-        eprintln!("[dfile] settings 字段与预期不同（继续）: {:02X?}", &payload[..payload.len().min(32)]);
+        eprintln!(
+            "[dfile] settings 字段与预期不同（继续）: {:02X?}",
+            &payload[..payload.len().min(32)]
+        );
     }
 
     if payload.len() >= 100 {
@@ -130,9 +138,7 @@ pub(super) fn log_settings(payload: &[u8], debug: bool) {
         eprintln!("{note}");
         crate::trace::note("file#1", &note);
 
-        let cipher = transfer::negotiate_cipher(
-            transfer::settings_cipher_caps(payload),
-        );
+        let cipher = transfer::negotiate_cipher(transfer::settings_cipher_caps(payload));
         crate::trace::note("file#1", &format!("会话密码 → {cipher:?}"));
     }
 }
@@ -141,8 +147,8 @@ pub(super) fn build_congest_frame() -> Vec<u8> {
     let mut congest = Vec::with_capacity(32);
     congest.extend_from_slice(&[11, 0, 0, 0, 0, 0, 0, 24]);
     congest.extend_from_slice(&[
-        0x00, 0x00, 0x01, 0xb0, 0x00, 0x00, 0x01, 0xb0, 0xff, 0xff, 0xff, 0xea,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x00, 0x00, 0x01, 0xb0, 0x00, 0x00, 0x01, 0xb0, 0xff, 0xff, 0xff, 0xea, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
     ]);
     congest
 }
@@ -192,9 +198,8 @@ pub(super) fn format_manifest_list(expected_files: &[(u16, u64, String)]) -> Str
 }
 
 pub(super) fn build_p2p_reply(local_ip: &str, port: u16) -> Vec<u8> {
-    let reply = format!(
-        r#"{{"CODE":3,"P2P_IP":"{local_ip}","P2P_PORT":{port},"PROTOCOL_TYPE":4}}"#
-    );
+    let reply =
+        format!(r#"{{"CODE":3,"P2P_IP":"{local_ip}","P2P_PORT":{port},"PROTOCOL_TYPE":4}}"#);
     let mut body = reply.into_bytes();
     body.push(0);
     body

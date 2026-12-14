@@ -46,9 +46,7 @@ fn main() {
             Ok(status) => println!(
                 "cargo:warning=windres 处理 {rc} 退出码 {status}，{bin}.exe 不带图标/版本资源"
             ),
-            Err(e) => println!(
-                "cargo:warning=找不到 windres（{e}），{bin}.exe 不带图标/版本资源"
-            ),
+            Err(e) => println!("cargo:warning=找不到 windres（{e}），{bin}.exe 不带图标/版本资源"),
         }
     }
 }

@@ -9,8 +9,9 @@ use crate::auth;
 use crate::channel::Channel;
 use crate::crypto;
 use crate::transfer::{self, tlv_list};
-use crate::{aesgcm_encrypt_n16, frame_encode, tlv_encode, varint_encode, Error, Result,
-            FRAME_HEADER_SIZE};
+use crate::{
+    aesgcm_encrypt_n16, frame_encode, tlv_encode, varint_encode, Error, Result, FRAME_HEADER_SIZE,
+};
 
 pub(super) const MODULE_AUTH: u32 = 1;
 
@@ -124,7 +125,6 @@ pub(super) fn accept_connection_inner(
                 &format!("丢弃认证帧 #{auth_round}（华为账号链路，与本实现无关）"),
             );
             if auth_round > MAX_AUTH_ROUNDS {
-
                 return Err(Error::Protocol(format!(
                     "认证帧连发 {MAX_AUTH_ROUNDS} 轮仍未进入建链，断开等重连"
                 )));
@@ -147,15 +147,25 @@ pub(super) fn accept_connection_inner(
 
     let public_der = crypto::public_der(private).map_err(Error::Crypto)?;
     let ack_frame = build_opening_ack(private)?;
-    dbg_step!("发 opening ACK: {} 字节, 头={:02X?}", ack_frame.len(), &ack_frame[..24]);
+    dbg_step!(
+        "发 opening ACK: {} 字节, 头={:02X?}",
+        ack_frame.len(),
+        &ack_frame[..24]
+    );
     channel.transmit(&ack_frame)?;
 
     let device_hash = crate::device_hash(&public_der)?.into_bytes();
 
     dbg_step!("已回 opening ACK，等能力协商");
     let capability_request = match channel.read_channel_frame(timeout) {
-        Ok(v) => { dbg_step!("能力帧 {} 字节", v.len()); v }
-        Err(e) => { dbg_step!("能力帧读取失败: {e:?}"); return Err(e); }
+        Ok(v) => {
+            dbg_step!("能力帧 {} 字节", v.len());
+            v
+        }
+        Err(e) => {
+            dbg_step!("能力帧读取失败: {e:?}");
+            return Err(e);
+        }
     };
     dbg_step!("收到能力帧");
     let (mode, cap_body) = auth::open_envelope(&capability_request)?;
@@ -163,7 +173,11 @@ pub(super) fn accept_connection_inner(
         return Err(Error::Format);
     }
     let _ = auth::require_tlv(&cap_body, 2)?;
-    channel.transmit(&auth::seal_handshake_envelope(&device_hash, &tlv_encode(3, &tlv_encode(1, b"")?)?, 0)?)?;
+    channel.transmit(&auth::seal_handshake_envelope(
+        &device_hash,
+        &tlv_encode(3, &tlv_encode(1, b"")?)?,
+        0,
+    )?)?;
 
     dbg_step!("已回能力，等对端公钥");
     let public_request = channel.read_channel_frame(timeout)?;
@@ -197,7 +211,11 @@ pub(super) fn accept_connection_inner(
 
     let mut session_key = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut session_key);
-    let encrypted = aesgcm_encrypt_n16(&auth_challenge_payload[16..48], &auth_challenge_payload[0..16], &session_key)?;
+    let encrypted = aesgcm_encrypt_n16(
+        &auth_challenge_payload[16..48],
+        &auth_challenge_payload[0..16],
+        &session_key,
+    )?;
     let wrapped = crypto::oaep_encrypt(
         &peer_key,
         &tlv_encode(6, &tlv_encode(4, &encrypted)?)?,

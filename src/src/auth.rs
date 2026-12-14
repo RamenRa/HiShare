@@ -23,7 +23,11 @@ pub fn opening_payload(identity: &str) -> Result<Vec<u8>> {
     frame_encode(8, 1, 0, &payload)
 }
 
-pub fn local_capability_frame(device_hash: &[u8], os_version: &str, machine: &str) -> Result<Vec<u8>> {
+pub fn local_capability_frame(
+    device_hash: &[u8],
+    os_version: &str,
+    machine: &str,
+) -> Result<Vec<u8>> {
     let mut fields = Vec::new();
     fields.extend(tlv_encode(1, b"1")?);
     fields.extend(tlv_encode(2, b"1.0.0")?);
@@ -42,7 +46,11 @@ pub fn capabilities_phone(device_hash: &[u8]) -> Result<Vec<u8>> {
     seal_handshake_envelope(device_hash, &payload, 2)
 }
 
-pub fn seal_handshake_envelope(device_hash: &[u8], payload: &[u8], sequence: u64) -> Result<Vec<u8>> {
+pub fn seal_handshake_envelope(
+    device_hash: &[u8],
+    payload: &[u8],
+    sequence: u64,
+) -> Result<Vec<u8>> {
     let mut envelope = Vec::with_capacity(16 + 8 + payload.len());
     envelope.extend_from_slice(device_hash);
     envelope.extend_from_slice(&[0x81, 0xE5, 0x80, 0x80]);
@@ -186,7 +194,8 @@ pub fn auth_challenge_payload(
     inner.extend_from_slice(&nonce);
     inner.extend_from_slice(&key);
     let plaintext = tlv_encode(6, &tlv_encode(3, &inner)?)?;
-    let ciphertext = crypto::oaep_encrypt(&peer_key, &plaintext, mgf_sha1).map_err(Error::Crypto)?;
+    let ciphertext =
+        crypto::oaep_encrypt(&peer_key, &plaintext, mgf_sha1).map_err(Error::Crypto)?;
 
     let mut meta_bytes = [0u8; 8];
     rand::rngs::OsRng.fill_bytes(&mut meta_bytes);
@@ -214,7 +223,10 @@ pub fn auth_challenge_payload(
     }
     let mut out = [0u8; 32];
     out.copy_from_slice(&session);
-    Ok(Handshake { session_key: out, mgf_sha1 })
+    Ok(Handshake {
+        session_key: out,
+        mgf_sha1,
+    })
 }
 
 #[cfg(test)]
@@ -248,6 +260,9 @@ mod tests {
     fn nested_tlv() {
         let inner = tlv_encode(2, b"key").unwrap();
         let outer = tlv_encode(6, &inner).unwrap();
-        assert_eq!(require_tlv(require_tlv(&outer, 6).unwrap(), 2).unwrap(), b"key");
+        assert_eq!(
+            require_tlv(require_tlv(&outer, 6).unwrap(), 2).unwrap(),
+            b"key"
+        );
     }
 }

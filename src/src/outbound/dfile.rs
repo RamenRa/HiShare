@@ -1,16 +1,15 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::*;
 use crate::channel::Channel;
 use crate::transfer;
 use crate::{Error, Result};
-use super::*;
 
 pub(super) const BATCH_BYTES: usize = 256 * 1024;
 
 pub fn chunk_size() -> usize {
-    let from_env = crate::env::text("HISHARE_CHUNK")
-        .and_then(|v| v.trim().parse::<usize>().ok());
+    let from_env = crate::env::text("HISHARE_CHUNK").and_then(|v| v.trim().parse::<usize>().ok());
     let chosen = from_env.or_else(crate::config::chunk);
     match chosen {
         Some(n) => n.clamp(512, crate::transfer::DFILE_MAX_CONTENT),
@@ -19,11 +18,13 @@ pub fn chunk_size() -> usize {
 }
 
 pub(super) fn data_frame_size(chunk: usize) -> u16 {
-
     (chunk + crate::transfer::DFRAME_OVERHEAD).min(u16::MAX as usize) as u16
 }
 
-pub(super) fn settings_profile(kind: transfer::PeerKind, frame_size: u16) -> transfer::SettingsProfile {
+pub(super) fn settings_profile(
+    kind: transfer::PeerKind,
+    frame_size: u16,
+) -> transfer::SettingsProfile {
     if kind.is_apple() {
         transfer::SettingsProfile::phone_exact_with(frame_size)
     } else {
@@ -32,7 +33,6 @@ pub(super) fn settings_profile(kind: transfer::PeerKind, frame_size: u16) -> tra
 }
 
 pub(super) fn parse_ids(inner: &[u8]) -> Result<Vec<u16>> {
-
     let data = inner.get(8..).ok_or(Error::Truncated)?;
     if data.len() % 2 != 0 {
         return Err(Error::Format);
@@ -74,11 +74,9 @@ fn finish_batch(
     written: u64,
     oguard: &mut SendOverlayGuard,
 ) -> Result<u64> {
-
     let ack = build_done_ack(key, trans)?;
 
     for i in 0..3 {
-
         match chan.transmit(&ack) {
             Ok(()) => {}
             Err(e) if i > 0 => {
@@ -171,16 +169,14 @@ pub(super) fn send_file_chunks(
         } else {
             1
         };
-        let wire_frame = transfer::build_data_block(key, &buf[..filled], sequence, flag, file.id, trans)?;
+        let wire_frame =
+            transfer::build_data_block(key, &buf[..filled], sequence, flag, file.id, trans)?;
         batch.extend_from_slice(&wire_frame);
         batch_content += filled as u64;
         let mut flushed = false;
         if batch.len() >= BATCH_BYTES {
             if cancelled(&cancel) {
-                crate::trace::note(
-                    "file#1",
-                    &format!("取消时已发 {} 字节（本批未写）", sent),
-                );
+                crate::trace::note("file#1", &format!("取消时已发 {} 字节（本批未写）", sent));
                 return Err(cancel_error(cancel));
             }
             chan.transmit(&batch)?;
@@ -207,7 +203,12 @@ pub(super) fn send_file_chunks(
 
         if last_draw.elapsed() >= Duration::from_millis(120) {
             last_draw = Instant::now();
-            draw_progress(*written, total, t0, fb.peer_pct_bits.load(Ordering::Relaxed));
+            draw_progress(
+                *written,
+                total,
+                t0,
+                fb.peer_pct_bits.load(Ordering::Relaxed),
+            );
         }
 
         if flushed || sequence % 64 == 0 {
@@ -226,9 +227,7 @@ pub(super) fn send_file_chunks(
                 let pl = &rx[8..8 + sz];
                 match k {
                     5 => {
-                        if let Ok(inner) =
-                            transfer::open_control_block(key, (k, fl, s, tr), pl)
-                        {
+                        if let Ok(inner) = transfer::open_control_block(key, (k, fl, s, tr), pl) {
                             dbg_frame!(
                                 "[k5 {:>6.2}s] sent={:>8.2}MB seq={} hex={:02X?}",
                                 t0.elapsed().as_secs_f64(),
@@ -236,13 +235,16 @@ pub(super) fn send_file_chunks(
                                 sequence,
                                 inner
                             );
-                            draw_progress(*written, total, t0, fb.peer_pct_bits.load(Ordering::Relaxed));
+                            draw_progress(
+                                *written,
+                                total,
+                                t0,
+                                fb.peer_pct_bits.load(Ordering::Relaxed),
+                            );
                         }
                     }
                     6 => {
-                        if let Ok(inner) =
-                            transfer::open_control_block(key, (k, fl, s, tr), pl)
-                        {
+                        if let Ok(inner) = transfer::open_control_block(key, (k, fl, s, tr), pl) {
                             for id in parse_ids(&inner)? {
                                 if !done.contains(&id) {
                                     done.push(id);
@@ -259,7 +261,6 @@ pub(super) fn send_file_chunks(
                     }
                     9 => return Err(Error::Rejected("对方中止了这次传输".into())),
                     22 => {
-
                         flow_pauses += 1;
                         if flow_pauses <= 3 {
                             log(&format!(
@@ -271,7 +272,6 @@ pub(super) fn send_file_chunks(
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     13 => {
-
                         dbg_frame!("[kind=13·chunk] 对端收尾通知 trans={tr} size={sz}");
                     }
                     other => {
@@ -311,7 +311,6 @@ pub(super) fn send_batch(
     progress: &AtomicU64,
     fb: &PeerState,
 ) -> Result<u64> {
-
     if peer.is_apple() {
         let mut congest = Vec::with_capacity(8 + 24);
         congest.extend_from_slice(&[11, 0, 0, 0, 0, 0, 0, 24]);
@@ -382,7 +381,11 @@ pub(super) fn send_batch(
             *rx_kinds.entry(kind).or_insert(0) += 1;
             dbg_frame!(
                 "[rx {:>6.1}s] kind={} flags={} trans={} size={}",
-                t0.elapsed().as_secs_f64(), kind, flags, trans, size
+                t0.elapsed().as_secs_f64(),
+                kind,
+                flags,
+                trans,
+                size
             );
             match kind {
                 11 => {}
@@ -391,7 +394,6 @@ pub(super) fn send_batch(
                         transfer::open_control_block(key, (kind, flags, sess, trans), payload)?;
                     for id in parse_ids(&inner)? {
                         if sent.contains(&id) {
-
                             let n = dup_requests.entry(id).or_insert(0);
                             *n += 1;
                             if *n == 3 {
@@ -407,7 +409,6 @@ pub(super) fn send_batch(
                             continue;
                         }
                         let Some(file) = files.iter().find(|f| f.id == id) else {
-
                             log(&format!("[AES 对照] 对端对 id={id} 回了 kind={kind}"));
                             continue;
                         };
@@ -474,18 +475,15 @@ pub(super) fn send_batch(
                 }
                 9 => return Err(Error::Protocol("接收端中止了本次传输".into())),
                 5 => {
-
                     let inner =
                         transfer::open_control_block(key, (kind, flags, sess, trans), payload)?;
                     dbg_frame!("[k5] len={} hex={:02X?}", inner.len(), inner);
                 }
                 22 => {
-
                     dbg_frame!("[kind=22·batch] 未知信号，暂停 20 ms");
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 13 => {
-
                     backpressure = backpressure.saturating_add(1);
                     if backpressure <= 3 {
                         log(&format!(
@@ -506,7 +504,6 @@ pub(super) fn send_batch(
                     ));
                 }
             }
-
         }
         let progress = (written, sent.len(), done.len());
         if progress != last_progress {

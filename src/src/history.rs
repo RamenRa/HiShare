@@ -73,7 +73,9 @@ pub fn record(
     let path = log_path();
 
     static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -102,7 +104,6 @@ pub fn record(
         .append(true)
         .open(&path)
     {
-
         if file.metadata().map(|m| m.len()).unwrap_or(1) == 0 {
             let _ = file.write_all(HEADER.as_bytes());
         }
@@ -134,7 +135,6 @@ fn rewrite_legacy(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + HEADER.len());
     out.push_str(HEADER);
     for line in text.lines() {
-
         if line.starts_with("时间\t") {
             continue;
         }
@@ -169,7 +169,6 @@ mod tests {
 
     #[test]
     fn stamp_is_readable() {
-
         let text = crate::clock::format_at(1_793_116_800, 8 * 3600);
         assert_eq!(text.len(), 19, "{text}");
         assert_eq!(&text[4..5], "-");
@@ -264,7 +263,10 @@ mod tests {
         assert!(new.starts_with("时间\t方向\t"), "表头必须在第一行");
         assert!(new.contains("\t发送\t"), "{new}");
         assert!(new.contains("\t接收\t"), "{new}");
-        assert!(new.contains("\t成功\t") && new.contains("\t失败\t"), "{new}");
+        assert!(
+            new.contains("\t成功\t") && new.contains("\t失败\t"),
+            "{new}"
+        );
         assert!(new.contains("对方取消"), "备注不能丢");
         assert!(!has_legacy_token(&new), "改完就不该再有英文列");
 

@@ -28,7 +28,6 @@ macro_rules! dbg_frame {
 
 #[derive(Default)]
 pub(super) struct PeerState {
-
     pub cancel_acked: AtomicBool,
 
     pub peer_pct_bits: AtomicU64,
@@ -59,7 +58,13 @@ pub struct Outgoing {
 
 impl Clone for Outgoing {
     fn clone(&self) -> Self {
-        Self { id: self.id, name: self.name.clone(), size: self.size, path: self.path.clone(), rel_path: self.rel_path.clone() }
+        Self {
+            id: self.id,
+            name: self.name.clone(),
+            size: self.size,
+            path: self.path.clone(),
+            rel_path: self.rel_path.clone(),
+        }
     }
 }
 
@@ -78,7 +83,9 @@ fn walk_dir(
     if depth > 32 {
         return Ok(());
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(()) };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
     let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
 
     entries.sort_by_key(|e| e.file_name());
@@ -89,7 +96,9 @@ fn walk_dir(
         };
         let rel = format!("{prefix}/{nm}");
 
-        let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
+        let Ok(md) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
         if md.is_dir() {
             let before = out.len();
             walk_dir(&p, &rel, depth + 1, out, empty_dirs)?;
@@ -97,7 +106,6 @@ fn walk_dir(
                 *empty_dirs += 1;
             }
         } else {
-
             let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             out.push(Outgoing {
                 id: 0,
@@ -141,7 +149,6 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected> {
             let mut found = Vec::new();
             walk_dir(path, &base, 0, &mut found, &mut empty_dirs)?;
             if found.is_empty() {
-
                 skipped += 1;
                 continue;
             }
@@ -153,7 +160,10 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected> {
                         crate::transfer::MAX_MANIFEST_ENTRIES
                     )));
                 }
-                out.push(Outgoing { id: (out.len() + 1) as u16, ..f });
+                out.push(Outgoing {
+                    id: (out.len() + 1) as u16,
+                    ..f
+                });
             }
             continue;
         }
@@ -163,7 +173,6 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected> {
             continue;
         }
         if meta.len() == 0 && !crate::env::unless_zero("HISHARE_ALLOW_EMPTY") {
-
             return Err(Error::Protocol(format!(
                 "空文件被 HISHARE_ALLOW_EMPTY=0 拒绝: {}",
                 path.display()
@@ -180,7 +189,6 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected> {
             )));
         }
         out.push(Outgoing {
-
             id: (out.len() + 1) as u16,
             rel_path: name.clone(),
             name,
@@ -193,7 +201,12 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected> {
             "选中的都是空文件夹，里面没有可发送的文件".to_string(),
         ));
     }
-    Ok(Collected { files: out, skipped, top_dirs, empty_dirs })
+    Ok(Collected {
+        files: out,
+        skipped,
+        top_dirs,
+        empty_dirs,
+    })
 }
 
 fn local_ipv4(peer: &str) -> Result<String> {
@@ -206,8 +219,7 @@ fn local_ipv4(peer: &str) -> Result<String> {
 }
 
 fn reserve_port(local: &str) -> Result<(u16, std::net::TcpListener)> {
-    let listener =
-        std::net::TcpListener::bind((local, 0)).map_err(|e| Error::Io(e.to_string()))?;
+    let listener = std::net::TcpListener::bind((local, 0)).map_err(|e| Error::Io(e.to_string()))?;
     listener
         .set_nonblocking(true)
         .map_err(|e| Error::Io(e.to_string()))?;
@@ -232,13 +244,19 @@ pub fn transmit(
     let started = Instant::now();
 
     let planned: Vec<(String, u64)> = match collect(paths) {
-        Ok(c) => c.files.iter().map(|f| (f.rel_path.clone(), f.size)).collect(),
+        Ok(c) => c
+            .files
+            .iter()
+            .map(|f| (f.rel_path.clone(), f.size))
+            .collect(),
         Err(_) => Vec::new(),
     };
     let planned_bytes: u64 = planned.iter().map(|(_, size)| *size).sum();
     let task = crate::progress::begin(true, "正在准备", planned.len(), planned_bytes);
     let _task_guard = crate::progress::Guard::new(task);
-    let local = local_ipv4(peer_ip).map(|ip| ip.to_string()).unwrap_or_default();
+    let local = local_ipv4(peer_ip)
+        .map(|ip| ip.to_string())
+        .unwrap_or_default();
     crate::trace::session_start("send", peer_ip, &local, planned.len(), planned_bytes);
 
     let progress = Arc::new(AtomicU64::new(0));
@@ -249,8 +267,15 @@ pub fn transmit(
         let mut attempt = 0u32;
         loop {
             let started_at = Instant::now();
-            let result =
-                send_once(peer_ip, peer_port, paths, display_name, log, &progress, cancel.flag());
+            let result = send_once(
+                peer_ip,
+                peer_port,
+                paths,
+                display_name,
+                log,
+                &progress,
+                cancel.flag(),
+            );
             let fast_fail = started_at.elapsed() < FAST_FAIL;
             match result {
                 Err(e)
@@ -324,7 +349,6 @@ mod tests {
 
     #[test]
     fn data_frame_size_accounts_for_header() {
-
         assert_eq!(data_frame_size(1422), 1472);
         assert_eq!(data_frame_size(32768), 32818);
         assert_eq!(data_frame_size(crate::transfer::DFILE_MAX_CONTENT), 65535);
@@ -360,7 +384,10 @@ mod tests {
             "清单名必须是带顶层目录名的相对路径"
         );
 
-        let a = files.iter().find(|f| f.rel_path.ends_with("a.txt")).unwrap();
+        let a = files
+            .iter()
+            .find(|f| f.rel_path.ends_with("a.txt"))
+            .unwrap();
         assert_eq!(a.name, "a.txt");
 
         let mut ids: Vec<u16> = files.iter().map(|f| f.id).collect();
@@ -419,7 +446,10 @@ mod tests {
         let times = read_tlv(&inner, 13).expect("应有字段 13");
         let times_text = String::from_utf8_lossy(&times).to_string();
         assert!(times_text.contains("date_taken"), "缺 date_taken");
-        assert!(!times_text.contains("-1"), "时间不应再是 -1 占位: {times_text}");
+        assert!(
+            !times_text.contains("-1"),
+            "时间不应再是 -1 占位: {times_text}"
+        );
         assert!(times_text.contains("detail_time"), "缺 detail_time");
 
         let _ = std::fs::remove_file(path);
@@ -431,18 +461,14 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let key = [7u8; 32];
         let dev = b"0123456789ABCDEF".to_vec();
-        let body =
-            crate::tlv_encode(1, &crate::tlv_encode(1, b"receiverCancel").unwrap()).unwrap();
+        let body = crate::tlv_encode(1, &crate::tlv_encode(1, b"receiverCancel").unwrap()).unwrap();
         let wire_frame = transfer::seal_encrypted_frame(&dev, &key, &body, 1).unwrap();
         assert_eq!(
             transfer::open_channel_frame(&wire_frame, &key).unwrap(),
             body,
             "测试帧本身应能解开"
         );
-        assert_eq!(
-            transfer::tlv_list(&body).unwrap()[0].0, 1,
-            "外层应为 tag1"
-        );
+        assert_eq!(transfer::tlv_list(&body).unwrap()[0].0, 1, "外层应为 tag1");
 
         let peer = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -548,7 +574,11 @@ mod dump_tests {
         let wire_frame = build_preview_payload(&files).unwrap();
         let out = std::env::temp_dir().join("hishare-our-preview.bin");
         std::fs::write(&out, &wire_frame).unwrap();
-        eprintln!("[dump] 我们的预览帧 {} 字节 → {}", wire_frame.len(), out.display());
+        eprintln!(
+            "[dump] 我们的预览帧 {} 字节 → {}",
+            wire_frame.len(),
+            out.display()
+        );
     }
 }
 
@@ -558,9 +588,15 @@ mod handshake;
 mod preview;
 mod session;
 
-use cancel::{CANCEL_WAIT, cancel_error, cancelled, send_sender_cancel, spawn_byte_watch, spawn_control_watch, wait_cancel_ack};
-use dfile::{SendOverlayGuard, data_frame_size, send_batch, settings_profile};
-use handshake::{CHANNEL_BYTES, PEER_META_ACK_FRAME, PEER_META_FRAME, byte_handshake, file_channel_request, is_private_ipv4, logical_addr, send_meta};
+use cancel::{
+    cancel_error, cancelled, send_sender_cancel, spawn_byte_watch, spawn_control_watch,
+    wait_cancel_ack, CANCEL_WAIT,
+};
+use dfile::{data_frame_size, send_batch, settings_profile, SendOverlayGuard};
+use handshake::{
+    byte_handshake, file_channel_request, is_private_ipv4, logical_addr, send_meta, CHANNEL_BYTES,
+    PEER_META_ACK_FRAME, PEER_META_FRAME,
+};
 use preview::{build_preview_payload, net_info_offer, net_info_reply, send_preview};
 use session::send_once;
 
