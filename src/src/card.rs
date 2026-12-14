@@ -76,7 +76,7 @@ const ANIM_MS: u32 = 300;
 
 const ANIM_IN_PART: f32 = 0.35;
 
-const RESTORE_HOLD_MS: u32 = 3000;
+const RESTORE_HOLD_MS: u32 = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -212,6 +212,7 @@ static LAST_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 
 static LAST_DOWN_HIT: AtomicU32 = AtomicU32::new(0);
 static LAST_HOVER_HIT: AtomicU32 = AtomicU32::new(u32::MAX);
+static CURSOR_INSIDE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct EdgeState {
@@ -281,7 +282,66 @@ static WIN_SIZE: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 
 static TARGET_VIEW: Mutex<Option<crate::peers::TargetView>> = Mutex::new(None);
 static LAST_TARGET_REV: AtomicU64 = AtomicU64::new(u64::MAX);
-static LAST_PEER_CNT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+type PeerKey = (crate::peers::PeerProtocol, String);
+
+#[derive(Default)]
+struct PeerEdgeGlow {
+    online: Option<Vec<PeerKey>>,
+    pulse: Option<(u32, bool, bool)>,
+}
+
+static PEER_EDGE_GLOW: Mutex<PeerEdgeGlow> = Mutex::new(PeerEdgeGlow {
+    online: None,
+    pulse: None,
+});
+
+const PEER_GLOW_MS: u32 = 1500;
+
+fn tucked_edge() -> Option<crate::float::Edge> {
+    let edge = parked_edge();
+    if edge == crate::float::Edge::None || crate::float::is_dragging() {
+        return None;
+    }
+    let x = WIN_POS[0].load(Ordering::SeqCst);
+    let y = WIN_POS[1].load(Ordering::SeqCst);
+    let w = WIN_SIZE[0].load(Ordering::SeqCst);
+    let h = WIN_SIZE[1].load(Ordering::SeqCst);
+    ((x, y) == crate::float::tucked_pos(edge, x, y, w, h, crate::float::PEEK)).then_some(edge)
+}
+
+fn tick_peer_glow(now: u32, peers: &[crate::peers::PeerInfo], tucked: bool) -> bool {
+    let online: Vec<_> = peers
+        .iter()
+        .filter(|p| crate::peers::online(p))
+        .map(|p| {
+            (
+                p.protocol,
+                if p.id.is_empty() { &p.host } else { &p.id }.clone(),
+            )
+        })
+        .collect();
+    let mut glow = PEER_EDGE_GLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let was_glowing = glow.pulse.is_some();
+    if let Some(previous) = glow.online.replace(online) {
+        if tucked {
+            let current = glow.online.as_ref().unwrap();
+            let joined = current.iter().any(|key| !previous.contains(key));
+            let left = previous.iter().any(|key| !current.contains(key));
+            if joined || left {
+                glow.pulse = Some((now, joined, left));
+            }
+        }
+    }
+    if !tucked
+        || glow
+            .pulse
+            .is_some_and(|(start, _, _)| now.wrapping_sub(start) >= PEER_GLOW_MS)
+    {
+        glow.pulse = None;
+    }
+    was_glowing || glow.pulse.is_some()
+}
 
 fn now_ms() -> u32 {
     crate::clock::now_millis() as u32
@@ -686,6 +746,9 @@ unsafe fn commit(hwnd: HWND) {
     let y = WIN_POS[1].load(Ordering::SeqCst);
 
     canvas.fade_content(COL_BG, FADE.load(Ordering::SeqCst).min(255) as u8);
+    if let Some(edge) = tucked_edge() {
+        draw_peer_glow(hdc, w, h, edge);
+    }
     canvas.commit(
         hwnd,
         x,
@@ -693,6 +756,69 @@ unsafe fn commit(hwnd: HWND) {
         crate::ui::theme::px(radius, DPI.load(Ordering::SeqCst) as i32),
         255,
     );
+}
+
+unsafe fn draw_peer_glow(hdc: HDC, w: i32, h: i32, edge: crate::float::Edge) {
+    use crate::float::Edge;
+    let pulse = PEER_EDGE_GLOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pulse;
+    let Some((start, joined, left)) = pulse else {
+        return;
+    };
+    let elapsed = now_ms().wrapping_sub(start);
+    let fade_in = (elapsed as f32 / 160.0).min(1.0);
+    let fade_out = (PEER_GLOW_MS.saturating_sub(elapsed) as f32 / 900.0).min(1.0);
+    let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
+    let length = if horizontal { w } else { h };
+    let depth = crate::float::PEEK;
+    let end_span = ((length as f32 * 0.15) as i32).clamp(10, length / 2);
+    for pos in 0..length {
+        let from_start = pos < end_span;
+        let from_end = pos >= length - end_span;
+        let u = if from_start {
+            pos as f32 / end_span as f32
+        } else if from_end {
+            (length - 1 - pos) as f32 / end_span as f32
+        } else {
+            1.0
+        };
+        let red = left && (!joined || from_end);
+        let rgb = if red { [237, 63, 74] } else { [34, 197, 94] };
+        let transition = if from_start || from_end {
+            (u * std::f32::consts::FRAC_PI_2).sin()
+        } else {
+            1.0
+        };
+        for d in 0..depth {
+            let intensity = fade_in * fade_out * transition * (1.0 - 0.16 * d as f32);
+            let mut color = 0;
+            for (i, channel) in rgb.into_iter().enumerate() {
+                let bg = 255.0;
+                color |= ((bg + (channel as f32 - bg) * intensity).round() as u32) << (8 * i);
+            }
+            let (x, y, r, b) = match edge {
+                Edge::Left => (w - 1 - d, pos, w - d, pos + 1),
+                Edge::Right => (d, pos, d + 1, pos + 1),
+                Edge::Top => (pos, h - 1 - d, pos + 1, h - d),
+                Edge::Bottom => (pos, d, pos + 1, d + 1),
+                Edge::None => return,
+            };
+            let brush = CreateSolidBrush(color);
+            FillRect(
+                hdc,
+                &RECT {
+                    left: x,
+                    top: y,
+                    right: r,
+                    bottom: b,
+                },
+                brush,
+            );
+            DeleteObject(brush as _);
+        }
+    }
 }
 
 fn cancel_rect() -> (i32, i32, i32, i32) {
@@ -812,8 +938,13 @@ fn run_card_action(index: usize, action: CardAction) {
                 open_path_wide(folder);
             }
         }
-        CardAction::Dismiss => {
-            crate::peers::clear_received_paths(&peer.host);
+        CardAction::Dismiss => {}
+    }
+    crate::peers::clear_received_paths(&peer.host);
+    let hwnd = CARD_HWND.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            commit(hwnd as HWND);
         }
     }
 }
@@ -839,17 +970,25 @@ fn hit_test(x: i32, y: i32) -> Hit {
             let bot = cy + card_h;
             if y >= cy && y < bot {
                 if has_btns && y >= cy + px(DEVID_CARD_H) {
-                    // Inside the three-button area
-                    let btn_area_top = cy + px(DEVID_CARD_H);
-                    let btn_h = px(DEVID_CARD_EXTRA_H) / 3;
-                    let rel = y - btn_area_top;
-                    if rel < btn_h {
-                        return Hit::OpenFile(i);
-                    } else if rel < btn_h * 2 {
-                        return Hit::OpenFolder(i);
-                    } else {
-                        return Hit::OkBtn(i);
+                    let inner_left = px(8 + 12);
+                    let inner_right = w - px(8 + 12);
+                    let gap = px(7);
+                    let btn_w = (inner_right - inner_left - gap * 2) / 3;
+                    let top = cy + px(DEVID_CARD_H + 7);
+                    let bottom = cy + card_h - px(8);
+                    if y >= top && y < bottom {
+                        for bi in 0..3 {
+                            let x1 = inner_left + bi * (btn_w + gap);
+                            if x >= x1 && x < x1 + btn_w {
+                                return match bi {
+                                    0 => Hit::OpenFile(i),
+                                    1 => Hit::OpenFolder(i),
+                                    _ => Hit::OkBtn(i),
+                                };
+                            }
+                        }
                     }
+                    return Hit::Device(i);
                 }
                 return Hit::Device(i);
             }
@@ -2010,24 +2149,44 @@ unsafe fn draw_drop(hdc: HDC, vw: i32, vh: i32) {
             SelectObject(hdc, old_err);
         }
 
-        // Three-button area: drawn when received_paths is non-empty
+        // Received-file actions: separate, balanced buttons beneath the device row.
         if has_btns {
-            let btn_area_top = cy + base_h;
-            let btn_h = px(DEVID_CARD_EXTRA_H) / 3;
+            let area_top = cy + base_h + px(7);
+            let area_bottom = cy + card_h - px(8);
+            let gap = px(7);
+            let inner_left = cx + px(12);
+            let inner_right = cx + card_w - px(12);
+            let btn_w = (inner_right - inner_left - gap * 2) / 3;
             let labels = ["打开文件", "打开文件夹", "好"];
-            let f_btn = font(5, px(12), FW_NORMAL as i32);
+            let f_btn = font(5, px(12), FW_BOLD as i32);
             let old_btn = SelectObject(hdc, f_btn as _);
             for (bi, label) in labels.iter().enumerate() {
-                let y_top = btn_area_top + bi as i32 * btn_h;
-                let y_bot = y_top + btn_h;
-                // Separator line
-                ui_draw::hline(hdc, cx, cx + card_w, y_top, COL_BORDER);
-                SetTextColor(hdc, COL_ACCENT);
+                let x1 = inner_left + bi as i32 * (btn_w + gap);
+                let y1 = area_top;
+                let x2 = x1 + btn_w;
+                let y2 = area_bottom;
+                let active = cursor_valid
+                    && cursor_x >= x1
+                    && cursor_x < x2
+                    && cursor_y >= y1
+                    && cursor_y < y2;
+                let fill = if active { 0x00D8_EEFF } else { 0x00EB_F5FF };
+                ui_draw::round_fill_stroke(
+                    hdc,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    px(9),
+                    fill,
+                    if active { 0x00B4_D7FF } else { 0x00D5_E8FA },
+                );
+                SetTextColor(hdc, if bi == 2 { COL_SUB } else { 0x0060_8AC0 });
                 let mut r_btn = RECT {
-                    left: cx,
-                    top: y_top + 1,
-                    right: cx + card_w,
-                    bottom: y_bot,
+                    left: x1 + px(2),
+                    top: y1,
+                    right: x2 - px(2),
+                    bottom: y2,
                 };
                 let btn_utf16: Vec<u16> = label.encode_utf16().collect();
                 DrawTextW(
@@ -2156,12 +2315,18 @@ pub fn show_drop() {
     if phase() == Phase::Hidden {
         HIDE_NOW.store(false, Ordering::SeqCst);
         show_drop_panel();
-        return;
+    } else {
+        REVEAL.store(true, Ordering::SeqCst);
+        ensure_thread();
+        arm_timer();
     }
-
-    REVEAL.store(true, Ordering::SeqCst);
-    ensure_thread();
-    arm_timer();
+    with_model(|m| {
+        m.phase = Phase::Active;
+        m.panel = Panel::Drop;
+        m.pinned = false;
+    });
+    hold_expanded_for(RESTORE_HOLD_MS);
+    arm_restore_tuck();
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -2179,10 +2344,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
 
             if wparam == PEER_EXPIRY_TIMER_ID {
-                if crate::peers::expire_offline() > 0 && panel() == Panel::Drop {
-                    commit(hwnd);
-                }
+                crate::peers::expire_offline();
                 return 0;
+            }
+
+            if parked_edge() != crate::float::Edge::None && VISIBLE.load(Ordering::SeqCst) {
+                let edge = parked_edge();
+                let w = WIN_SIZE[0].load(Ordering::SeqCst);
+                let h = WIN_SIZE[1].load(Ordering::SeqCst);
+                let (x, y) = (
+                    WIN_POS[0].load(Ordering::SeqCst),
+                    WIN_POS[1].load(Ordering::SeqCst),
+                );
+                let tucked = crate::float::tucked_pos(edge, x, y, w, h, crate::float::PEEK);
+                if (x, y) == tucked && !crate::float::is_dragging() {
+                    let (mx, my) = crate::float::cursor();
+                    let hit_strip = match edge {
+                        crate::float::Edge::Left => {
+                            mx >= x && mx < x + crate::float::PEEK && my >= y && my < y + h
+                        }
+                        crate::float::Edge::Right => {
+                            mx >= x + w - crate::float::PEEK && mx < x + w && my >= y && my < y + h
+                        }
+                        crate::float::Edge::Top => {
+                            my >= y && my < y + crate::float::PEEK && mx >= x && mx < x + w
+                        }
+                        crate::float::Edge::Bottom => {
+                            my >= y + h - crate::float::PEEK && my < y + h && mx >= x && mx < x + w
+                        }
+                        crate::float::Edge::None => false,
+                    };
+                    if hit_strip {
+                        show_expanded_keeping_edge(hwnd);
+                        cancel_restore_tuck();
+                    }
+                }
             }
 
             if HIDE_NOW.swap(false, Ordering::SeqCst) {
@@ -2210,13 +2406,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 } else {
                     false
                 };
-            // Resize window when layout changes (peer count or received-file buttons)
-            let cur_peer_cnt = crate::peers::all_peers().len() as u32;
+            let peers = crate::peers::all_peers();
+            let tucked = tucked_edge().is_some();
+            let glow_changed = tick_peer_glow(
+                now,
+                &peers,
+                tucked && VISIBLE.load(Ordering::SeqCst) && phase() != Phase::Hidden,
+            );
             let dpi = DPI.load(Ordering::SeqCst).max(96) as i32;
-            let new_ch = calc_drop_height(cur_peer_cnt as usize, dpi);
+            let new_ch = calc_drop_height(peers.len(), dpi);
             let prev_ch = WIN_SIZE[1].load(Ordering::SeqCst);
-            if cur_peer_cnt != LAST_PEER_CNT.load(Ordering::SeqCst) || new_ch != prev_ch {
-                LAST_PEER_CNT.store(cur_peer_cnt, Ordering::SeqCst);
+            // A height change at the top edge would expose part of a tucked card.
+            let resized = !tucked && !ANIM_ON.load(Ordering::SeqCst) && new_ch != prev_ch;
+            if resized {
                 let cw = WIN_SIZE[0].load(Ordering::SeqCst);
                 WIN_SIZE[1].store(new_ch, Ordering::SeqCst);
                 set_canvas(Canvas::new(cw, new_ch));
@@ -2277,8 +2479,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 FADE_TO.store(255, Ordering::SeqCst);
             }
 
-            if with_edge(|s| s.restore_at) != 0
-                && cursor_inside()
+            let inside = cursor_inside();
+            let was_inside = CURSOR_INSIDE.swap(inside, Ordering::SeqCst);
+            if inside
+                && !busy_transfer()
+                && !crate::float::is_dragging()
+                && panel() == Panel::Drop
+                && VISIBLE.load(Ordering::SeqCst)
+                && phase() != Phase::Hidden
+            {
+                if tucked_edge().is_some() {
+                    cancel_restore_tuck();
+                } else {
+                    arm_restore_tuck();
+                }
+            } else if was_inside
                 && !busy_transfer()
                 && !crate::float::is_dragging()
                 && panel() == Panel::Drop
@@ -2293,7 +2508,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
                 if !busy_transfer()
                     && !crate::float::is_dragging()
-                    && !cursor_inside()
+                    && !inside
                     && panel() == Panel::Drop
                     && VISIBLE.load(Ordering::SeqCst)
                     && phase() != Phase::Hidden
@@ -2349,6 +2564,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 || view_dirty
                 || carousel_changed
                 || target_changed
+                || resized
+                || glow_changed
             {
                 commit(hwnd);
             }
@@ -2368,6 +2585,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = (lo_word(lparam), lo_word(lparam >> 16));
             let hit = hit_test(x, y);
             let inside = hit != Hit::None;
+            let was_inside = CURSOR_INSIDE.swap(inside, Ordering::SeqCst);
+            if was_inside && !inside && panel() == Panel::Drop && phase() != Phase::Hidden {
+                arm_restore_tuck();
+            }
             let hover_changed =
                 LAST_HOVER_HIT.swap(hit_encode(hit), Ordering::SeqCst) != hit_encode(hit);
 

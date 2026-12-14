@@ -7,6 +7,7 @@ pub mod auth;
 pub mod chacha;
 pub mod channel;
 pub mod config;
+#[cfg(windows)]
 pub mod confirm;
 pub mod crypto;
 pub mod discovery;

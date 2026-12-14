@@ -381,12 +381,6 @@ pub fn ask(peer: &str, count: u32, folders: u32, bytes: u64, watch: Option<TcpSt
         crate::trace::confirm_answer(peer, true, "config.json auto_accept 自动接收");
         return Answer::plain(true);
     }
-    let whitelist_key = crate::peers::id_for_host(peer).unwrap_or_else(|| peer.to_string());
-    if crate::peers::whitelist_contains(&whitelist_key) {
-        crate::trace::confirm_show(peer, count, bytes);
-        crate::trace::confirm_answer(peer, true, "已成功接收过的设备自动接收");
-        return Answer::plain(true);
-    }
     crate::trace::confirm_show(peer, count, bytes);
 
     let _serial = ASK_LOCK

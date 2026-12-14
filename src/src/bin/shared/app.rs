@@ -1048,12 +1048,6 @@ fn serve_one(
             }
             let _ = std::io::stdout().flush();
 
-            if !result.saved.is_empty() {
-                let key = hishare::peers::id_for_host(&session.peer)
-                    .unwrap_or_else(|| session.peer.clone());
-                hishare::peers::whitelist_add(&key);
-            }
-
             announce(&session.peer, session.accepted, Some(&result), None);
             ExitCode::SUCCESS
         }

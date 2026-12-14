@@ -616,18 +616,27 @@ pub fn get_trans_state(host: &str) -> Option<TransState> {
 /// Appends a received file path for the peer matching `host` and sets its
 /// state to `Online` so the card can render the quick-open buttons.
 pub fn add_received_path(host: &str, path: String) {
+    add_received_path_protocol(host, path, PeerProtocol::HuaweiShare);
+}
+
+pub fn add_received_path_protocol(host: &str, path: String, protocol: PeerProtocol) {
     let ip = host.split(':').next().unwrap_or(host);
+    let mut matched = false;
     if let Ok(mut list) = PEERS.lock() {
         for peer in list.iter_mut() {
-            if peer.protocol == PeerProtocol::HuaweiShare && (peer.host == ip || peer.host == host)
-            {
+            if peer.protocol == protocol && (peer.host == ip || peer.host == host) {
                 peer.received_paths.push(path);
                 peer.trans_state = TransState::Online;
+                matched = true;
                 break;
             }
         }
     }
     bump();
+    #[cfg(windows)]
+    if matched {
+        crate::card::show_drop();
+    }
 }
 
 /// Returns the received file paths for the peer matching `host`.
@@ -673,12 +682,6 @@ pub enum Verdict {
 
 static VERDICTS: Mutex<Vec<(String, Verdict, Instant)>> = Mutex::new(Vec::new());
 
-static WHITELIST: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
-
-fn whitelist_path() -> std::path::PathBuf {
-    crate::store::path("whitelist.json")
-}
-
 /// Outgoing transfers identify the protocol endpoint, including on dual-protocol phones.
 pub fn set_peer_trans_state(target: &PeerInfo, state: TransState) {
     if let Ok(mut list) = PEERS.lock() {
@@ -689,68 +692,6 @@ pub fn set_peer_trans_state(target: &PeerInfo, state: TransState) {
             }
         }
     }
-}
-
-pub fn id_for_host(host: &str) -> Option<String> {
-    let ip = host.split(':').next().unwrap_or(host);
-    PEERS
-        .lock()
-        .ok()?
-        .iter()
-        .find(|p| p.protocol == PeerProtocol::HuaweiShare && (p.host == ip || p.host == host))
-        .filter(|p| !p.id.is_empty())
-        .map(|p| p.id.clone())
-}
-
-fn load_whitelist() -> std::collections::HashSet<String> {
-    if cfg!(test) {
-        return std::collections::HashSet::new();
-    }
-    std::fs::read_to_string(whitelist_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|id| !id.trim().is_empty())
-        .collect()
-}
-
-fn save_whitelist(ids: &std::collections::HashSet<String>) {
-    if cfg!(test) {
-        return;
-    }
-    let path = whitelist_path();
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(text) = serde_json::to_string_pretty(ids) {
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(tmp, path);
-        }
-    }
-}
-
-pub fn whitelist_add(peer_id: &str) {
-    let peer_id = peer_id.trim();
-    if peer_id.is_empty() {
-        return;
-    }
-    let Ok(mut slot) = WHITELIST.lock() else {
-        return;
-    };
-    let ids = slot.get_or_insert_with(load_whitelist);
-    if ids.insert(peer_id.to_string()) {
-        save_whitelist(ids);
-    }
-}
-
-pub fn whitelist_contains(peer_id: &str) -> bool {
-    let peer_id = peer_id.trim();
-    if peer_id.is_empty() {
-        return false;
-    }
-    let Ok(mut slot) = WHITELIST.lock() else {
-        return false;
-    };
-    slot.get_or_insert_with(load_whitelist).contains(peer_id)
 }
 
 const VERDICT_TTL: Duration = Duration::from_secs(180);
@@ -785,10 +726,6 @@ pub(crate) fn reset_for_test() {
     if let Ok(mut slot) = AUTO.lock() {
         *slot = None;
     }
-    if let Ok(mut slot) = WHITELIST.lock() {
-        *slot = Some(std::collections::HashSet::new());
-    }
-
     USER_CLEARED.store(true, Ordering::SeqCst);
     bump();
 }
@@ -862,7 +799,6 @@ mod tests {
                 .trans_state,
             TransState::Transferring
         );
-        assert_eq!(id_for_host("10.0.0.8").as_deref(), Some("HW-ID"));
         let revision = revision();
         for _ in 0..20 {
             upsert("HW-ID", "Phone", "10.0.0.8", 40000, "phone", true);

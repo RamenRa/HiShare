@@ -234,9 +234,10 @@ pub fn start_server(destination: &Path, log: fn(&str)) -> Result<Endpoint> {
                 let _ = std::thread::Builder::new()
                     .name("hishare-localsend-connection".into())
                     .spawn(move || {
+                        let remote = stream.peer_addr().ok();
                         if let Ok(connection) = rustls::ServerConnection::new(config) {
                             let mut tls = rustls::StreamOwned::new(connection, stream);
-                            if let Err(error) = handle_connection(&mut tls, &state, log) {
+                            if let Err(error) = handle_connection(&mut tls, &state, remote, log) {
                                 log(&format!("[LocalSend] HTTP 请求失败：{error}"));
                                 let _ = write_response(
                                     &mut tls,
@@ -259,8 +260,11 @@ pub fn start_server(destination: &Path, log: fn(&str)) -> Result<Endpoint> {
 fn handle_connection(
     stream: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     state: &IncomingState,
+    remote: Option<SocketAddr>,
     log: fn(&str),
 ) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    let _ = remote;
     let (method, path, headers, body) = read_request(stream)?;
     let response = if method == "GET" && path == "/api/localsend/v2/info" {
         json_response(
@@ -282,6 +286,74 @@ fn handle_connection(
     } else if method == "POST" && path.starts_with("/api/localsend/v2/prepare-upload") {
         let offer: Value = serde_json::from_slice(&body).map_err(invalid_data)?;
         let sender = offer["info"]["alias"].as_str().unwrap_or("unknown");
+        if let Some(remote) = remote {
+            let fingerprint = offer["info"]["fingerprint"].as_str().unwrap_or("");
+            let id = if fingerprint.is_empty() {
+                format!("localsend:{}", remote.ip())
+            } else {
+                format!("localsend:{fingerprint}")
+            };
+            crate::peers::upsert_protocol(
+                &id,
+                sender,
+                &remote.ip().to_string(),
+                PORT,
+                "device",
+                true,
+                crate::peers::PeerProtocol::LocalSend,
+            );
+        }
+        let is_clipboard_text = offer
+            .get("files")
+            .and_then(Value::as_object)
+            .filter(|files| files.len() == 1)
+            .and_then(|files| files.values().next())
+            .is_some_and(|file| {
+                file.get("fileType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind == "text" || kind.starts_with("text/"))
+                    && file.get("size").and_then(Value::as_u64).unwrap_or(u64::MAX) <= 16 * 1024
+                    && file.get("preview").and_then(Value::as_str).is_some()
+            });
+        if !is_clipboard_text && !crate::config::auto_accept() {
+            #[cfg(windows)]
+            {
+                let host = remote.map(|addr| addr.ip().to_string()).unwrap_or_default();
+                let peer = if sender == "unknown" || sender.is_empty() {
+                    host.as_str()
+                } else {
+                    sender
+                };
+                let bytes = offer
+                    .get("files")
+                    .and_then(Value::as_object)
+                    .map(|files| {
+                        files
+                            .values()
+                            .filter_map(|file| file["size"].as_u64())
+                            .sum()
+                    })
+                    .unwrap_or(0);
+                let count = offer
+                    .get("files")
+                    .and_then(Value::as_object)
+                    .map(|files| files.len().min(u32::MAX as usize) as u32)
+                    .unwrap_or(0);
+                let answer = crate::confirm::ask(peer, count, 0, bytes, None);
+                if !answer.accepted {
+                    log(&format!("[LocalSend] 用户拒绝 {sender} 的文件请求"));
+                    return write_response(
+                        stream,
+                        json_response(403, &json!({"error":"rejected"})),
+                    );
+                }
+            }
+            #[cfg(not(windows))]
+            return write_response(
+                stream,
+                json_response(403, &json!({"error":"confirmation required"})),
+            );
+        }
         let session = format!("hishare-{}", rand::random::<u64>());
         let mut accepted = serde_json::Map::new();
         if let Some(files) = offer.get("files").and_then(Value::as_object) {
@@ -377,6 +449,15 @@ fn handle_connection(
             path.display(),
             file.size
         ));
+        if let Some(host) = remote.map(|addr| addr.ip().to_string()) {
+            if let Some(path) = path.to_str() {
+                crate::peers::add_received_path_protocol(
+                    &host,
+                    path.to_string(),
+                    crate::peers::PeerProtocol::LocalSend,
+                );
+            }
+        }
         empty_response(200)
     } else {
         json_response(404, &json!({"error":"not found"}))
